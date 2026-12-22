@@ -257,3 +257,10 @@ frida 全链路打点发现：配置缓存其实 9ms 就解析完了，真正拖
 - 由维护者（AI 助手）把握时机：先在本地验证/批量合并改动，确认无回归后再通过 Actions 手动触发或 dispatch API 构建一次 release APK 并上传 artifact。
 - 手动触发方式：GitHub 仓库 Actions → `Build APK` → `Run workflow`；或用带 `Actions: write` 的 token POST `/repos/zjh12120/TVBox/actions/workflows/build.yml/dispatches` `{"ref":"main"}`。
 
+## 11. 启动背景、配置弹窗与直播卡死修复（2026-12-22）
+
+- **去掉启动画面中心图标**：`styles.xml` 的 `android:windowBackground` 直接设为 `@color/color_window_bg`（`#141417`，与首页底色一致），删除 `app_splash_bg.xml`；启动时不再出现居中 Logo，预览窗口与加载后界面无注意力割裂，也保留无黑屏效果。
+- **配置弹窗去掉网址输入栏**：`dialog_api.xml` 移除 4 个 EditText（配置/直播/EPG/代理），改为「二维码 + 访问地址 + 配置历史 / 直播源历史 / EPG 历史 / 存储权限 / 关闭」按钮，电视端只用遥控从历史列表选择；`ApiDialog.java` 移除输入框字段及 `@Subscribe` 方法，同时清理 `ModelSettingFragment`、`UserFragment` 中对 ApiDialog 的 `EventBus.register/unregister`（否则 EventBus 3 因无 `@Subscribe` 方法抛异常崩溃）。
+- **直播界面卡死根因与修复**：EPG 服务（`epg.51zmt.top:8000`）不可用时，`getEpg` 的 `onFailure` 调 `showBottomEpg()`，而 `hsEpg` 未写入导致再次 `getEpg()`，形成主线程无限请求循环（实测累计 3118 次请求、CPU 133%、遥控无响应）。在 `LivePlayActivity` 增加 `hsEpgLoading` 请求中集合与 `hsEpgFailTime` 失败退避（5 分钟，按完整 epgUrl 计），并保护 `getSelectedIndex() < 0` 的越界；修复后稳态 EPG 请求 0/10s、CPU 0%、遥控 BACK 正常返回。
+- **顺带修复**：UI 移植时覆盖的 `item_grid.xml` 缺少 Box `HistoryAdapter` 依赖的 `delFrameLayout`，导致点「历史」崩溃；已补回默认 `gone` 的删除层。
+

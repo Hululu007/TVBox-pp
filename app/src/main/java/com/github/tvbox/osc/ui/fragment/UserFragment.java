@@ -308,7 +308,6 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
     private void showApiConfigDialog() {
         final String oldApi = String.valueOf(Hawk.get(HawkConfig.API_URL, ""));
         final ApiDialog dialog = new ApiDialog(mActivity);
-        EventBus.getDefault().register(dialog);
         dialog.setOnListener(new ApiDialog.OnListener() {
             @Override
             public void onchange(String api) {
@@ -317,7 +316,6 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
             }
         });
         dialog.setOnDismissListener(d -> {
-            EventBus.getDefault().unregister(dialog);
             String now = String.valueOf(Hawk.get(HawkConfig.API_URL, ""));
             if (!now.equals(oldApi)) {
                 Toast.makeText(mActivity, "已切换配置，正在重新加载", Toast.LENGTH_SHORT).show();

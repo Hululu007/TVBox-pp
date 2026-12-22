@@ -77,6 +77,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.Date;
 import java.util.Hashtable;
 import java.util.LinkedHashMap;
@@ -84,7 +85,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.ConcurrentHashMap;
 
 import kotlin.Pair;
 import xyz.doikki.videoplayer.player.VideoView;
@@ -157,6 +160,11 @@ public class LivePlayActivity extends BaseActivity {
     private final Handler mHandler = new Handler();
     private static LiveChannelItem channel_Name = null;
     private static final Hashtable hsEpg = new Hashtable();
+    // EPG 服务不可用时，失败回调里的 showBottomEpg() 会再次触发 getEpg() 形成无限请求循环。
+    // 用请求中集合 + 失败退避时间戳阻断该循环。
+    private static final Set<String> hsEpgLoading = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private static final Hashtable<String, Long> hsEpgFailTime = new Hashtable<>();
+    private static final long EPG_FAIL_BACKOFF_MS = 5 * 60 * 1000L;
     private TextView tvTime;
     private TextView tvNetSpeed;
 
@@ -844,8 +852,17 @@ public class LivePlayActivity extends BaseActivity {
         } else {
             epgUrl = epgStringAddress + "?ch=" + URLEncoder.encode(epgTagName) + "&date=" + timeFormat.format(date);
         }
+        if (!hsEpgLoading.add(epgUrl)) return;
+        Long lastFail = hsEpgFailTime.get(epgUrl);
+        if (lastFail != null && System.currentTimeMillis() - lastFail < EPG_FAIL_BACKOFF_MS) {
+            hsEpgLoading.remove(epgUrl);
+            showEpg(date, new ArrayList());
+            return;
+        }
         OkGo.<String>get(epgUrl).execute(new StringCallback() {
             public void onSuccess(Response<String> response) {
+                hsEpgLoading.remove(epgUrl);
+                hsEpgFailTime.remove(epgUrl);
                 String paramString = response.body();
                 ArrayList arrayList = new ArrayList();
 
@@ -865,13 +882,18 @@ public class LivePlayActivity extends BaseActivity {
                 }
                 showEpg(date, arrayList);
 
-                String savedEpgKey = channelName + "_" + epgDateAdapter.getItem(epgDateAdapter.getSelectedIndex()).getDatePresented();
+                int selectedIndex = epgDateAdapter.getSelectedIndex();
+                String savedEpgKey = channelName + "_" + (selectedIndex >= 0
+                        ? epgDateAdapter.getItem(selectedIndex).getDatePresented()
+                        : timeFormat.format(date));
                 if (!hsEpg.contains(savedEpgKey))
                     hsEpg.put(savedEpgKey, arrayList);
                 showBottomEpg();
             }
 
             public void onFailure(int i, String str) {
+                hsEpgLoading.remove(epgUrl);
+                hsEpgFailTime.put(epgUrl, System.currentTimeMillis());
                 showEpg(date, new ArrayList());
                 showBottomEpg();
             }

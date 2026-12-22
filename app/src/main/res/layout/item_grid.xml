@@ -12,4 +12,20 @@
         <TextView android:textSize="@dimen/ts_20" android:textColor="@android:color/white" android:ellipsize="middle" android:id="@id/tvName" android:background="@drawable/shape_thumb_bottom_name" android:padding="@dimen/vs_5" android:layout_width="fill_parent" android:layout_height="wrap_content" android:maxLines="4" android:marqueeRepeatLimit="marquee_forever" />
         <TextView android:textSize="@dimen/ts_16" android:textColor="@android:color/white" android:ellipsize="end" android:gravity="top" android:id="@id/tvActor" android:background="@drawable/shape_thumb_bottom_name" android:padding="@dimen/vs_5" android:visibility="gone" android:layout_width="fill_parent" android:layout_height="wrap_content" android:singleLine="true" />
     </LinearLayout>
+    <FrameLayout
+        android:id="@+id/delFrameLayout"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="center"
+        android:background="@drawable/shape_user_delete"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/imageView"
+            android:layout_width="@dimen/vs_80"
+            android:layout_height="@dimen/vs_80"
+            android:layout_gravity="center"
+            android:layout_marginBottom="@dimen/vs_20"
+            android:src="@drawable/icon_delete" />
+    </FrameLayout>
 </FrameLayout>

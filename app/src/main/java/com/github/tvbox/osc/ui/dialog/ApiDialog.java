@@ -3,7 +3,6 @@ package com.github.tvbox.osc.ui.dialog;
 import android.app.Activity;
 import android.content.Context;
 import android.view.View;
-import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -11,7 +10,6 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 
 import com.github.tvbox.osc.R;
-import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.server.ControlManager;
 import com.github.tvbox.osc.ui.activity.HomeActivity;
 import com.github.tvbox.osc.ui.adapter.ApiHistoryDialogAdapter;
@@ -23,8 +21,6 @@ import com.hjq.permissions.OnPermissionCallback;
 import com.hjq.permissions.XXPermissions;
 import com.orhanobut.hawk.Hawk;
 
-import org.greenrobot.eventbus.Subscribe;
-import org.greenrobot.eventbus.ThreadMode;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
@@ -33,7 +29,7 @@ import java.util.List;
 import me.jessyan.autosize.utils.AutoSizeUtils;
 
 /**
- * 描述
+ * 配置弹窗：电视端不使用遥控输入网址，仅提供二维码远程配置与历史列表选择。
  *
  * @author pj567
  * @since 2020/12/27
@@ -41,26 +37,6 @@ import me.jessyan.autosize.utils.AutoSizeUtils;
 public class ApiDialog extends BaseDialog {
     private final ImageView ivQRCode;
     private final TextView tvAddress;
-    private final EditText inputApi;
-    private final EditText inputLive;
-    private final EditText inputEPG;
-    private final EditText inputProxy;
-
-    @Subscribe(threadMode = ThreadMode.MAIN)
-    public void refresh(RefreshEvent event) {
-        if (event.type == RefreshEvent.TYPE_API_URL_CHANGE) {
-            inputApi.setText((String) event.obj);
-        }
-        if (event.type == RefreshEvent.TYPE_LIVE_URL_CHANGE) {
-            inputLive.setText((String) event.obj);
-        }
-        if (event.type == RefreshEvent.TYPE_EPG_URL_CHANGE) {
-            inputEPG.setText((String) event.obj);
-        }
-        if (event.type == RefreshEvent.TYPE_PROXYS_CHANGE) {
-            inputProxy.setText((String) event.obj);
-        }
-    }
 
     public ApiDialog(@NonNull @NotNull Context context) {
         super(context);
@@ -68,63 +44,11 @@ public class ApiDialog extends BaseDialog {
         setCanceledOnTouchOutside(true);
         ivQRCode = findViewById(R.id.ivQRCode);
         tvAddress = findViewById(R.id.tvAddress);
-        inputApi = findViewById(R.id.input);
-        inputApi.setText(Hawk.get(HawkConfig.API_URL, ""));
-
-        // takagen99: Add Live & EPG Address
-        inputLive = findViewById(R.id.input_live);
-        inputLive.setText(Hawk.get(HawkConfig.LIVE_URL, ""));
-        inputEPG = findViewById(R.id.input_epg);
-        inputEPG.setText(Hawk.get(HawkConfig.EPG_URL, ""));
-        inputProxy = findViewById(R.id.input_proxy);
-        inputProxy.setText(Hawk.get(HawkConfig.PROXY_SERVER, ""));
 
         findViewById(R.id.inputSubmit).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String newApi = inputApi.getText().toString().trim();
-                String newLive = inputLive.getText().toString().trim();
-                String newEPG = inputEPG.getText().toString().trim();
-                String newProxyServer = inputProxy.getText().toString().trim();
-                // takagen99: Convert all to clan://localhost format
-                if (newApi.startsWith("file://")) {
-                    newApi = newApi.replace("file://", "clan://localhost/");
-                } else if (newApi.startsWith("./")) {
-                    newApi = newApi.replace("./", "clan://localhost/");
-                }
-                if (!newApi.isEmpty()) {
-                    ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
-                    if (!history.contains(newApi))
-                        history.add(0, newApi);
-                    if (history.size() > 20)
-                        history.remove(20);
-                    Hawk.put(HawkConfig.API_HISTORY, history);
-                    MoreSourceManager.addOrUpdate(null, newApi, true);
-                    listener.onchange(newApi);
-                    dismiss();
-                }
-                // Capture Live input into Settings & Live History (max 20)
-                Hawk.put(HawkConfig.LIVE_URL, newLive);
-                if (!newLive.isEmpty()) {
-                    ArrayList<String> liveHistory = Hawk.get(HawkConfig.LIVE_HISTORY, new ArrayList<String>());
-                    if (!liveHistory.contains(newLive))
-                        liveHistory.add(0, newLive);
-                    if (liveHistory.size() > 20)
-                        liveHistory.remove(20);
-                    Hawk.put(HawkConfig.LIVE_HISTORY, liveHistory);
-                }
-                // Capture EPG input into Settings
-                Hawk.put(HawkConfig.EPG_URL, newEPG);
-                if (!newEPG.isEmpty()) {
-                    ArrayList<String> EPGHistory = Hawk.get(HawkConfig.EPG_HISTORY, new ArrayList<String>());
-                    if (!EPGHistory.contains(newEPG))
-                        EPGHistory.add(0, newEPG);
-                    if (EPGHistory.size() > 20)
-                        EPGHistory.remove(20);
-                    Hawk.put(HawkConfig.EPG_HISTORY, EPGHistory);
-                }
-                // Capture oroxy server input into Settings
-                Hawk.put(HawkConfig.PROXY_SERVER, newProxyServer);
+                dismiss();
             }
         });
         findViewById(R.id.apiHistory).setOnClickListener(new View.OnClickListener() {
@@ -142,9 +66,9 @@ public class ApiDialog extends BaseDialog {
                 dialog.setAdapter(new ApiHistoryDialogAdapter.SelectDialogInterface() {
                     @Override
                     public void click(String value) {
-                        inputApi.setText(value);
                         MoreSourceManager.switchTo(value);
-                        listener.onchange(value);
+                        if (listener != null)
+                            listener.onchange(value);
                         dialog.dismiss();
                     }
 
@@ -171,7 +95,6 @@ public class ApiDialog extends BaseDialog {
                 dialog.setAdapter(new ApiHistoryDialogAdapter.SelectDialogInterface() {
                     @Override
                     public void click(String liveURL) {
-                        inputLive.setText(liveURL);
                         Hawk.put(HawkConfig.LIVE_URL, liveURL);
                         dialog.dismiss();
                     }
@@ -199,7 +122,6 @@ public class ApiDialog extends BaseDialog {
                 dialog.setAdapter(new ApiHistoryDialogAdapter.SelectDialogInterface() {
                     @Override
                     public void click(String epgURL) {
-                        inputEPG.setText(epgURL);
                         Hawk.put(HawkConfig.EPG_URL, epgURL);
                         dialog.dismiss();
                     }

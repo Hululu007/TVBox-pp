@@ -98,7 +98,7 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
         }
 
         super.onCreate(savedInstanceState);
-        // 启动预览窗口显示带 Logo 的 app_splash_bg，Activity 真正创建后换回纯色底，避免 Logo 残留
+        // 启动预览窗口与首页同为 color_window_bg，无需额外切换启动画面
         getWindow().setBackgroundDrawableResource(R.color.color_window_bg);
         setContentView(getLayoutResID());
         mContext = this;
