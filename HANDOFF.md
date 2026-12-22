@@ -235,3 +235,18 @@ frida 全链路打点发现：配置缓存其实 9ms 就解析完了，真正拖
   - `OkGoHelper`：DOH 关闭时不再构建独立 OkHttpClient/SSL；设置页切换走 `applyDoh(pos)` 按需创建；`Spider.safeDns()` / `OkHttp.dns()` / `RemoteServer` 空值兜底 `Dns.SYSTEM`。
   - `SourceViewModel`：sort 磁盘缓存读/写/清盘统一放到单线程 `SORT_DISK_EXECUTOR`，`sortCache` 改 `Collections.synchronizedMap`，主线程不再做 Gson 反序列化与写文件。
 - **实测**：启动瞬间截屏确认显示启动图标（非黑屏）；`Displayed` 5.62s → **4.93~5.16s**；frida 剖面 `App.onCreate` 655→386ms、`VM.getSort` 主线程 204→20ms、`EpgUtil.init` 678ms 在后台线程首屏后执行。首帧后仍有约 1.5~1.8s 加载圈（布局 inflate + initData + initViewPager），属第二档优化范围。
+
+---
+
+## 9. 与影视仓原版启动速度对比 & 切 release 构建（2026-12-22）
+
+- **实测对比（同盒子、同配置源、无 frida 干扰）**：
+  | 指标 | 影视仓 6.1.7 (release) | TVBox debug（旧） | TVBox release（新） |
+  |---|---|---|---|
+  | `ActivityManager: Displayed` | +1s359ms | +4s934ms ~ +5s159ms | **+1s041ms / +1s133ms** |
+  | `Start proc → MultiDex` | ~0.2s | 2.5~3.6s | **0.206s** |
+  | `App.onCreate`（frida，含注入开销） | 188ms @ T+752ms | 434ms @ T+3499ms | — |
+  | dex 数量 / 总计 | 4 / 19.70MB | **20 / 31.01MB** | **2 / 16.05MB** |
+- **根因**：此前本地与 CI（`build.yml`）一直构建 `assembleArmeabiGenericNormalDebug`，`minifyEnabled false`，导致 20 个 dex / 31MB；影视仓是 R8 混淆压缩后的 release 包（4 个 dex / 19.7MB）。Android 9 ART 冷启动加载/校验 dex 的耗时差约 2.75s（进程到 `App.onCreate`）叠加首屏初始化差 ~0.8s，正是「改了半天仍比影视仓慢」的原因；第一档源码优化本身有效，但被 debug 包体积淹没。
+- **改动**：`build.gradle` 为 release 配置本机 `~/.android/debug.keystore` 签名（与 debug 签名一致，可直接覆盖安装不丢配置），`build.yml` 改为构建/上传 release APK（CI 上生成同别名固定 debug keystore）。本地 release 实测 `Displayed` ~1.1s，已追平并略快于影视仓原版，首页截图与影视仓一致。
+- **调试提示**：release 经 R8 混淆，frida 按原类名 hook 需改用 debug 包；日常使用/发布应以 release 为准。

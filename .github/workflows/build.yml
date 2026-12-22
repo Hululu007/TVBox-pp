@@ -50,16 +50,25 @@ jobs:
         run: |
           sdkmanager "platforms;android-34" "build-tools;34.0.0" "build-tools;30.0.3" "platform-tools"
 
-      - name: Build debug APK (armeabi-v7a, normal flavor)
+      - name: Prepare signing keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build release APK (R8 shrink, armeabi-v7a, normal flavor)
         run: |
           chmod +x gradlew
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-7.5-bin.zip|' gradle/wrapper/gradle-wrapper.properties
-          ./gradlew --no-daemon --stacktrace app:assembleArmeabiGenericNormalDebug
+          ./gradlew --no-daemon --stacktrace app:assembleArmeabiGenericNormalRelease
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: TVBox-debug-armeabi
-          path: app/build/outputs/apk/armeabiGenericNormal/debug/*.apk
+          name: TVBox-release-armeabi
+          path: app/build/outputs/apk/armeabiGenericNormal/release/*.apk
           if-no-files-found: error
