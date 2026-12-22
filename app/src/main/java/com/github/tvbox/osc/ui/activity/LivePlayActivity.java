@@ -165,6 +165,9 @@ public class LivePlayActivity extends BaseActivity {
     private static final Set<String> hsEpgLoading = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
     private static final Hashtable<String, Long> hsEpgFailTime = new Hashtable<>();
     private static final long EPG_FAIL_BACKOFF_MS = 5 * 60 * 1000L;
+
+    // 播放失败时不再 0ms 立即切换，按超时设置降速持续重试（默认 5s，不熔断）
+    private static final long AUTO_SWITCH_ERROR_MIN_DELAY_MS = 3000L;
     private TextView tvTime;
     private TextView tvNetSpeed;
 
@@ -1127,7 +1130,10 @@ public class LivePlayActivity extends BaseActivity {
                             //缓冲30s重新播放
                             mHandler.postDelayed(mConnectTimeoutReplayRun, 30 * 1000L);
                         } else {
-                            mHandler.post(mConnectTimeoutChangeSourceRun);
+                            // 播放失败不再 0ms 立即切换，按超时设置降速持续重试
+                            long delay = Math.max(AUTO_SWITCH_ERROR_MIN_DELAY_MS,
+                                    Hawk.get(HawkConfig.LIVE_CONNECT_TIMEOUT, 2) * 2500L);
+                            mHandler.postDelayed(mConnectTimeoutChangeSourceRun, delay);
                         }
                         break;
                     case VideoView.STATE_PREPARING:
