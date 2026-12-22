@@ -15,8 +15,8 @@
         <item name="android:windowContentOverlay">@null</item>//是否有遮盖
         <item name="windowNoTitle">true</item>
         <!--        <item name="android:keepScreenOn">true</item>-->
-        <!--        <item name="android:windowBackground">@drawable/app_bg</item>-->
-        <item name="android:windowBackground">@android:color/transparent</item>
+        <!-- 冷启动预览窗口使用非透明启动背景，避免进程/Activity 初始化期间出现纯黑屏 -->
+        <item name="android:windowBackground">@drawable/app_splash_bg</item>
     </style>
 
     <!-- Alternative Themes -->

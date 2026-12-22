@@ -184,7 +184,8 @@ public class RemoteServer extends NanoHTTPD {
                     String name = session.getParms().get("name");
                     byte[] rs = null;
                     try {
-                        rs = OkGoHelper.dnsOverHttps.lookupHttpsForwardSync(name);
+                        if (OkGoHelper.dnsOverHttps != null)
+                            rs = OkGoHelper.dnsOverHttps.lookupHttpsForwardSync(name);
                     } catch (Throwable th) {
                         rs = new byte[0];
                     }

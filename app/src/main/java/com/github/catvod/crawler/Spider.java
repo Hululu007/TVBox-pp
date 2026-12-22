@@ -122,6 +122,6 @@ public class Spider {
     }
 
     public static Dns safeDns() {
-        return OkGoHelper.dnsOverHttps;
+        return OkGoHelper.dnsOverHttps != null ? OkGoHelper.dnsOverHttps : Dns.SYSTEM;
     }
 }

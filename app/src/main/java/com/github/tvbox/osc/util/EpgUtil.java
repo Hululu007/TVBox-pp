@@ -11,14 +11,14 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.lang.reflect.Type;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class EpgUtil {
 
-    private static JsonObject epgDoc = null;
-    private static HashMap<String, JsonObject> epgHashMap = new HashMap<>();
+    private static volatile JsonObject epgDoc = null;
+    private static final ConcurrentHashMap<String, JsonObject> epgHashMap = new ConcurrentHashMap<>();
 
-    public static void init() {
+    public static synchronized void init() {
         if (epgDoc != null)
             return;
 
@@ -52,6 +52,7 @@ public class EpgUtil {
     }
 
     public static String[] getEpgInfo(String channelName) {
+        if (epgDoc == null) init(); // 首次进直播页时兜底同步初始化
         try {
             if (epgHashMap.containsKey(channelName)) {
                 JsonObject obj = epgHashMap.get(channelName);

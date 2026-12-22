@@ -114,15 +114,18 @@ public class SourceViewModel extends ViewModel {
     public static final ExecutorService spThreadPool = Executors.newSingleThreadExecutor();
 
     //homeContent缓存，最多存储5个sourceKey的AbsSortXml对象
-    private static final Map<String, AbsSortXml> sortCache = new LinkedHashMap<String, AbsSortXml>(5, 0.75f, true) {
+    private static final Map<String, AbsSortXml> sortCache = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<String, AbsSortXml>(5, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Entry<String, AbsSortXml> eldest) {
             return size() > 5;
         }
-    };
+    });
     /** 首页分类/推荐数据的磁盘缓存：冷启动时内存缓存丢失，先从磁盘恢复出画面，再后台比对云端 */
     private static final String SORT_CACHE_DIR = "sort_cache";
     private static final Gson SORT_GSON = new Gson();
+    /** 磁盘缓存读写串行化，并避免主线程 Gson 反序列化/写文件阻塞首帧 */
+    private static final ExecutorService SORT_DISK_EXECUTOR = Executors.newSingleThreadExecutor();
 
     private static File sortCacheFile(String sourceKey) {
         String apiUrl = String.valueOf(Hawk.get(HawkConfig.API_URL, ""));
@@ -160,24 +163,34 @@ public class SourceViewModel extends ViewModel {
 
     /** 配置或 spider 变化时清空磁盘首页缓存 */
     public static void clearSortDiskCache() {
-        try {
-            File dir = new File(App.getInstance().getFilesDir() + "/" + SORT_CACHE_DIR);
-            File[] files = dir.listFiles();
-            if (files != null) for (File f : files) f.delete();
-        } catch (Throwable th) { th.printStackTrace(); }
+        SORT_DISK_EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File dir = new File(App.getInstance().getFilesDir() + "/" + SORT_CACHE_DIR);
+                    File[] files = dir.listFiles();
+                    if (files != null) for (File f : files) f.delete();
+                } catch (Throwable th) { th.printStackTrace(); }
+            }
+        });
     }
 
-    /** 仅在内容确实变化时写盘并通知界面，避免后台刷新导致重复重建首页 */
-    private void commitSort(String sourceKey, AbsSortXml xml, String oldJson) {
+    /** 仅在内容确实变化时写盘并通知界面；序列化与写盘放后台线程，不阻塞首屏 */
+    private void commitSort(final String sourceKey, final AbsSortXml xml, final String oldJson) {
         if (xml == null) return;
-        String json = sortCacheJson(xml);
-        if (json.isEmpty()) return;
         sortCache.put(sourceKey, xml);
-        saveSortDiskCache(sourceKey, json);
-        if (!json.equals(oldJson)) {
-            LOG.i("echo--getSort-updated--" + sourceKey);
-            sortResult.postValue(xml);
-        }
+        SORT_DISK_EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                String json = sortCacheJson(xml);
+                if (json.isEmpty()) return;
+                saveSortDiskCache(sourceKey, json);
+                if (!json.equals(oldJson)) {
+                    LOG.i("echo--getSort-updated--" + sourceKey);
+                    sortResult.postValue(xml);
+                }
+            }
+        });
     }
 
     // homeContent
@@ -189,29 +202,39 @@ public class SourceViewModel extends ViewModel {
         }
 
         AbsSortXml cached = sortCache.get(sourceKey);
-        String oldJson = "";
-        boolean diskHit = false;
-        if (cached == null) {
-            oldJson = readSortDiskCache(sourceKey);
-            if (!oldJson.isEmpty()) {
-                try {
-                    cached = SORT_GSON.fromJson(oldJson, AbsSortXml.class);
-                    if (cached != null) {
-                        sortCache.put(sourceKey, cached);
-                        diskHit = true;
-                        LOG.i("echo--getSort-disk-cache--" + sourceKey);
-                    }
-                } catch (Throwable th) { oldJson = ""; cached = null; }
+        if (cached != null) {
+            int homeRec = Hawk.get(HawkConfig.HOME_REC, 0);
+            boolean shouldUseCache = (homeRec != 1) || (cached.videoList != null && !cached.videoList.isEmpty());
+            if (shouldUseCache) {
+                sortResult.postValue(cached);
+                return;
             }
+            fetchSort(sourceKey, "");
+            return;
         }
-        int homeRec = Hawk.get(HawkConfig.HOME_REC, 0);
-        boolean shouldUseCache = (homeRec != 1) || (cached != null && cached.videoList != null && !cached.videoList.isEmpty());
-        if (cached != null && shouldUseCache) {
-            sortResult.postValue(cached);
-            if (!diskHit) return;   // 内存缓存命中，保持原有行为
-        }
-        // 无缓存或仅命中磁盘缓存：后台联网刷新，有差异才回写并更新界面
-        fetchSort(sourceKey, oldJson);
+        // 磁盘缓存读取与 Gson 反序列化放后台线程，避免冷启动阻塞主线程首帧
+        SORT_DISK_EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                final String[] oldJson = new String[] { readSortDiskCache(sourceKey) };
+                AbsSortXml disk = null;
+                if (!oldJson[0].isEmpty()) {
+                    try {
+                        disk = SORT_GSON.fromJson(oldJson[0], AbsSortXml.class);
+                    } catch (Throwable th) {
+                        oldJson[0] = "";
+                        disk = null;
+                    }
+                }
+                if (disk != null) {
+                    sortCache.put(sourceKey, disk);
+                    sortResult.postValue(disk);
+                    LOG.i("echo--getSort-disk-cache--" + sourceKey);
+                }
+                // 无缓存或仅命中磁盘缓存：后台联网刷新，有差异才回写并更新界面
+                fetchSort(sourceKey, oldJson[0]);
+            }
+        });
     }
 
     private void fetchSort(final String sourceKey, final String oldJson) {

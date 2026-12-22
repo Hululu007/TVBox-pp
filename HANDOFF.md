@@ -220,3 +220,18 @@ frida 全链路打点发现：配置缓存其实 9ms 就解析完了，真正拖
 - `ApiConfig.refreshConfigInBackground`：云端配置比对延后 2.5s 发起，与首屏 spider 请求错峰；`HomeActivity` 本地控制服务（`ControlManager.startServer` / `App.startWebserver`）延后 1.5s 启动；`initViewPager()` 每次重建前清空 `fragments`。
 - frida 实测（连续两次冷启动）：首次无磁盘缓存时 `showSuccess` 7.97s 并生成 18.7KB sort 缓存；第二次命中磁盘缓存后 `showSuccess` **3.40s**（提升约 4.6s）、`UserFragment.initHomeHotVod` 3.88s，后台 `getSort` 比对与配置比对均无变化、未触发界面二次刷新。剩余约 1.8~2.0s 为应用自身进程/Activity 启动，`frodo.douban.com`、`pc-api.uc.cn`、`drive-pc.quark.cn` 等请求全部在首屏之后后台进行。
 
+
+---
+
+## 8. 冷启动黑屏期排查与第一档优化（2026-12-22）
+
+- **黑屏根因（frida + logcat 实测）**：
+  1. `AppTheme.NoActionBar` 的 `android:windowBackground` 为 `@android:color/transparent`，系统启动预览窗口透出纯黑，进程/Activity 初始化期间无任何画面。
+  2. 启动期主线程连续阻塞（Choreographer Skipped 113~184 帧）：`App.onCreate` 751ms（EpgUtil.init 340ms、OkGoHelper.initDnsOverHttps 127ms、initParams 126ms、PlayerHelper/cleanPlayerCache/QuickJS ~55ms）、`HomeActivity.onCreate` 1063ms（布局 inflate ~480ms、initData 329ms 含 ApiConfig.parseJson 237ms）、`getSort` 磁盘 Gson 反序列化 204ms、`commitSort` 写盘 119ms、`initViewPager` 741ms。
+  3. **占比最大的一段是系统进程启动**：`Start proc → MultiDex` 实测 2.5~3.6s。APK 含 **20 个 dex（31.0MB，其中 3 个主 dex 各 9~10MB）** 与 **20 个 so（35.9MB）**，Android 9 ART 加载/校验 dex 是主要耗时；这部分需通过 R8 裁剪/减依赖/分包优化才能进一步压缩，属第二档。
+- **第一档实施（已落地）**：
+  - 启动窗口：`styles.xml` 启用 `@drawable/app_splash_bg`（深色底 + 居中 app_icon），`BaseActivity.onCreate` 在 `super.onCreate` 后替换为纯色 `@color/color_window_bg`，避免 Logo 残留。
+  - `App.onCreate` 延后非首屏项：`EpgUtil.init`（后台预热 + `getEpgInfo` 兜底同步初始化、volatile + ConcurrentHashMap 线程安全）、`PlayerHelper.init`、`FileUtils.cleanPlayerCache`、`QuickJSLoader.init` 统一延后 2.5s。
+  - `OkGoHelper`：DOH 关闭时不再构建独立 OkHttpClient/SSL；设置页切换走 `applyDoh(pos)` 按需创建；`Spider.safeDns()` / `OkHttp.dns()` / `RemoteServer` 空值兜底 `Dns.SYSTEM`。
+  - `SourceViewModel`：sort 磁盘缓存读/写/清盘统一放到单线程 `SORT_DISK_EXECUTOR`，`sortCache` 改 `Collections.synchronizedMap`，主线程不再做 Gson 反序列化与写文件。
+- **实测**：启动瞬间截屏确认显示启动图标（非黑屏）；`Displayed` 5.62s → **4.93~5.16s**；frida 剖面 `App.onCreate` 655→386ms、`VM.getSort` 主线程 204→20ms、`EpgUtil.init` 678ms 在后台线程首屏后执行。首帧后仍有约 1.5~1.8s 加载圈（布局 inflate + initData + initViewPager），属第二档优化范围。

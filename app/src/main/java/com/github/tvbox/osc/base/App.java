@@ -69,8 +69,7 @@ public class App extends MultiDexApplication {
         OkGoHelper.init();
         // 闭关检查模式
         XXPermissions.setCheckMode(false);
-        // Get EPG Info
-        EpgUtil.init();
+        // EPG 数据仅在直播页使用，延后到首屏后后台预热，避免阻塞冷启动
         // 初始化Web服务器
         ControlManager.init(this);
         //初始化数据库
@@ -90,18 +89,25 @@ public class App extends MultiDexApplication {
             AutoSizeConfig.getInstance().setScreenWidth(screenHeight);
             AutoSizeConfig.getInstance().setScreenHeight(screenWidth);
         }
-        PlayerHelper.init();
-
-        // Delete Cache
-        /*File dir = getCacheDir();
-        FileUtils.recursiveDelete(dir);
-        dir = getExternalCacheDir();
-        FileUtils.recursiveDelete(dir);*/
-
-        FileUtils.cleanPlayerCache();
-
-        // Add JS support
-        QuickJSLoader.init();
+        // 播放器 so、缓存清理、QuickJS、EPG 均非首屏必需，延后执行避免主线程长时间阻塞
+        post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    PlayerHelper.init();
+                } catch (Throwable th) {
+                    th.printStackTrace();
+                }
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try { EpgUtil.init(); } catch (Throwable th) { th.printStackTrace(); }
+                        try { FileUtils.cleanPlayerCache(); } catch (Throwable th) { th.printStackTrace(); }
+                        try { QuickJSLoader.init(); } catch (Throwable th) { th.printStackTrace(); }
+                    }
+                }, "app-deferred-init").start();
+            }
+        }, 2500);
 
         // add font support, my tv embed font not include emoji
         String extStorageDir = Environment.getExternalStorageDirectory().getAbsolutePath();

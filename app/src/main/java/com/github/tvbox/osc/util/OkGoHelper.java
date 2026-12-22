@@ -77,7 +77,7 @@ public class OkGoHelper {
         } catch (Throwable th) {
             th.printStackTrace();
         }
-        builder.dns(dnsOverHttps);
+        if (dnsOverHttps != null) builder.dns(dnsOverHttps);
 
         ExoMediaSourceHelper.getInstance(App.getInstance()).setOkClient(builder.build());
     }
@@ -117,13 +117,12 @@ public class OkGoHelper {
     }
 
     static void initDnsOverHttps() {
-        dnsHttpsList.add("关闭");
-        dnsHttpsList.add("腾讯");
-        dnsHttpsList.add("阿里");
-        dnsHttpsList.add("360");
-        dnsHttpsList.add("Google");
-        dnsHttpsList.add("AdGuard");
-        dnsHttpsList.add("Quad9");
+        String dohUrl = getDohUrl(Hawk.get(HawkConfig.DOH_URL, 0));
+        if (dohUrl.isEmpty()) {
+            // 关闭 DOH 时不构建独立 OkHttpClient/SSL，冷启动省约 120ms
+            dnsOverHttps = null;
+            return;
+        }
         OkHttpClient.Builder builder = new OkHttpClient.Builder();
         HttpLoggingInterceptor loggingInterceptor = new HttpLoggingInterceptor("OkExoPlayer");
         if (Hawk.get(HawkConfig.DEBUG_OPEN, false)) {
@@ -142,8 +141,18 @@ public class OkGoHelper {
         builder.connectionSpecs(getConnectionSpec());
         builder.cache(new Cache(new File(App.getInstance().getCacheDir().getAbsolutePath(), "dohcache"), 10 * 1024 * 1024));
         OkHttpClient dohClient = builder.build();
-        String dohUrl = getDohUrl(Hawk.get(HawkConfig.DOH_URL, 0));
-        dnsOverHttps = new DnsOverHttps.Builder().client(dohClient).url(dohUrl.isEmpty() ? null : HttpUrl.get(dohUrl)).build();
+        dnsOverHttps = new DnsOverHttps.Builder().client(dohClient).url(HttpUrl.get(dohUrl)).build();
+    }
+
+    /** 设置页切换 DOH 时按需创建/更新，避免关闭状态下冷启动初始化 */
+    public static synchronized void applyDoh(int type) {
+        String url = getDohUrl(type);
+        if (url.isEmpty()) {
+            if (dnsOverHttps != null) dnsOverHttps.setUrl(null);
+            return;
+        }
+        if (dnsOverHttps == null) initDnsOverHttps();
+        if (dnsOverHttps != null) dnsOverHttps.setUrl(HttpUrl.get(url));
     }
 
     static OkHttpClient defaultClient = null;
@@ -158,6 +167,13 @@ public class OkGoHelper {
     }
 
     public static void init() {
+        dnsHttpsList.add("关闭");
+        dnsHttpsList.add("腾讯");
+        dnsHttpsList.add("阿里");
+        dnsHttpsList.add("360");
+        dnsHttpsList.add("Google");
+        dnsHttpsList.add("AdGuard");
+        dnsHttpsList.add("Quad9");
         initDnsOverHttps();
 
         OkHttpClient.Builder builder = new OkHttpClient.Builder();
@@ -176,8 +192,8 @@ public class OkGoHelper {
         builder = builder.addInterceptor(loggingInterceptor)
                 .readTimeout(DEFAULT_MILLISECONDS, TimeUnit.MILLISECONDS)
                 .writeTimeout(DEFAULT_MILLISECONDS, TimeUnit.MILLISECONDS)
-                .connectTimeout(DEFAULT_MILLISECONDS, TimeUnit.MILLISECONDS)
-                .dns(dnsOverHttps);
+                .connectTimeout(DEFAULT_MILLISECONDS, TimeUnit.MILLISECONDS);
+        if (dnsOverHttps != null) builder.dns(dnsOverHttps);
         try {
             setOkHttpSsl(builder);
         } catch (Throwable th) {
