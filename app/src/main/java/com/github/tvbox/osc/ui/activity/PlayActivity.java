@@ -19,6 +19,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
 import android.text.TextUtils;
+import android.util.Log;
 import android.util.Rational;
 import android.view.KeyEvent;
 import android.view.View;
@@ -54,6 +55,7 @@ import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.App;
 import com.github.tvbox.osc.base.BaseActivity;
+import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.ParseBean;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.bean.SubtitleBean;
@@ -80,6 +82,7 @@ import com.github.tvbox.osc.ui.dialog.SearchSubtitleDialog;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.dialog.SubtitleDialog;
 import com.github.tvbox.osc.util.AdBlocker;
+import com.github.tvbox.osc.util.AutoChangeManager;
 import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.FileUtils;
 import com.github.tvbox.osc.util.HawkConfig;
@@ -157,6 +160,14 @@ public class PlayActivity extends BaseActivity {
     private String videoURL;
     private long videoDuration = -1;
     private List<String> videoSegmentationURL = new ArrayList<>();
+
+    // ---- auto change parse / line / site + resolved URL cache ----
+    private static final String ACM_TAG = "XiriBridge";
+    private final AutoChangeManager acm = AutoChangeManager.get();
+    private String acmSessionKey = "";
+    private ParseBean acmCurrentParse = null;
+    private boolean acmBypassCache = false;
+    private boolean acmFromCache = false;
 
     private BroadcastReceiver pipActionReceiver;
     public static final String BROADCAST_ACTION = "VOD_CONTROL";
@@ -657,7 +668,103 @@ public class PlayActivity extends BaseActivity {
         mPlayLoadErr.setVisibility(View.GONE);
     }
 
+    /**
+     * 自动换源：解析 → 线路 → 站点。每级只尝试未试过的候选，避免死循环。
+     * Returns true when a fallback action was started.
+     */
+    private boolean autoChange(String err) {
+        try {
+            if (!acm.isEnabled() || mVodInfo == null || mVodInfo.seriesMap == null) {
+                return false;
+            }
+            Log.i(ACM_TAG, "autochg fail(" + err + ") title=" + mVodInfo.name
+                    + " flag=" + mVodInfo.playFlag + " src=" + sourceKey);
+            // the cached URL failed: drop it first
+            acm.removeCached(acmSessionKey);
+            // 0. if the failed play came from cache, retry fresh once
+            if (acmFromCache) {
+                acmFromCache = false;
+                acmBypassCache = true;
+                Log.i(ACM_TAG, "autochg cache failed -> retry fresh");
+                acmToast("缓存线路失效，重新获取");
+                play(false);
+                return true;
+            }
+            // 1. switch parser
+            if (acmCurrentParse != null) {
+                ParseBean next = acm.nextParse(acmCurrentParse.getName());
+                if (next != null) {
+                    Log.i(ACM_TAG, "autochg parse -> " + next.getName());
+                    acmToast("正在切换解析：" + next.getName());
+                    acmCurrentParse = next;
+                    doParse(next);
+                    return true;
+                }
+            }
+            // 2. switch line
+            String nextFlag = acm.nextFlag(mVodInfo, mVodInfo.playFlag);
+            if (nextFlag != null) {
+                List<VodInfo.VodSeries> list = mVodInfo.seriesMap.get(nextFlag);
+                if (list != null && !list.isEmpty()) {
+                    int ep = Math.max(0, mVodInfo.getplayIndex());
+                    if (ep >= list.size()) {
+                        ep = list.size() - 1;
+                    }
+                    Log.i(ACM_TAG, "autochg line -> " + nextFlag + " ep=" + ep);
+                    acmToast("正在切换线路：" + nextFlag);
+                    mVodInfo.playFlag = nextFlag;
+                    if (mVodInfo.seriesFlags != null) {
+                        for (VodInfo.VodSeriesFlag f : mVodInfo.seriesFlags) {
+                            f.selected = nextFlag.equals(f.name);
+                        }
+                    }
+                    int gc = Math.max(1, mVodInfo.playGroupCount);
+                    mVodInfo.playGroup = ep / gc;
+                    mVodInfo.playIndex = ep % gc;
+                    mVodInfo.playNote = list.get(ep).name;
+                    acmCurrentParse = null;
+                    acm.resetParseAttempts();
+                    acmBypassCache = true;
+                    play(false);
+                    return true;
+                }
+            }
+            // 3. switch site from the latest aggregated search results
+            Movie.Video next = acm.nextSite(this, mVodInfo.name, sourceKey, mVodInfo.id);
+            if (next != null) {
+                Log.i(ACM_TAG, "autochg site -> " + next.sourceKey + "/" + next.id + " " + next.name);
+                acmToast("正在切换站点：" + next.name);
+                Intent i = new Intent(this, DetailActivity.class);
+                i.putExtra("id", next.id);
+                i.putExtra("sourceKey", next.sourceKey);
+                i.putExtra("autoplay", true);
+                i.putExtra("episode", Math.max(0, mVodInfo.getplayIndex()));
+                i.putExtra("title", mVodInfo.name);
+                i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(i);
+                finish();
+                return true;
+            }
+        } catch (Throwable t) {
+            Log.w(ACM_TAG, "autochg error", t);
+        }
+        return false;
+    }
+
+    private void acmToast(final String msg) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(mContext, msg, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
     void errorWithRetry(String err, boolean finish) {
+        if (autoChange(err)) {
+            return;
+        }
         if (!autoRetry()) {
             runOnUiThread(new Runnable() {
                 @Override
@@ -698,6 +805,10 @@ public class PlayActivity extends BaseActivity {
     }
 
     void playUrl(String url, HashMap<String, String> headers) {
+        // cache the resolved stream URL so the next play can skip getPlay/parse
+        if (acmSessionKey.length() > 0 && url != null) {
+            acm.putCached(acmSessionKey, url, headers);
+        }
         if (!Hawk.get(HawkConfig.VIDEO_PURIFY, true)) {
             startPlayUrl(url, headers);
             return;
@@ -1416,6 +1527,15 @@ public class PlayActivity extends BaseActivity {
         if (mVideoView != null) mVideoView.release();
         subtitleCacheKey = mVodInfo.sourceKey + "-" + mVodInfo.id + "-" + mVodInfo.playFlag + "-" + mVodInfo.getplayIndex() + "-" + vs.name + "-subt";
         progressKey = mVodInfo.sourceKey + mVodInfo.id + mVodInfo.playFlag + mVodInfo.getplayIndex();
+        acmSessionKey = acm.sessionKey(sourceKey, mVodInfo.id, mVodInfo.playFlag, mVodInfo.getplayIndex());
+        acm.beginTitle(sourceKey, mVodInfo.id, mVodInfo.name);
+        acmCurrentParse = null;
+        acmFromCache = false;
+        boolean bypassCache = acmBypassCache;
+        acmBypassCache = false;
+        if (reset) {
+            acm.resetAttempts();
+        }
         //重新播放清除现有进度
         if (reset) {
             CacheManager.delete(MD5.string2MD5(progressKey), 0);
@@ -1472,9 +1592,18 @@ public class PlayActivity extends BaseActivity {
             mController.showParse(false);
             return;
         }
+        if (!bypassCache) {
+            AutoChangeManager.CacheEntry ce = acm.getCached(acmSessionKey);
+            if (ce != null) {
+                Log.i(ACM_TAG, "play cache hit " + acmSessionKey + " -> " + ce.url);
+                acmFromCache = true;
+                setTip("使用缓存线路", true, false);
+                playUrl(ce.url, ce.headers);
+                return;
+            }
+        }
         sourceViewModel.getPlay(sourceKey, mVodInfo.playFlag, progressKey, vs.url, subtitleCacheKey);
     }
-
     private String playSubtitle;
     private String subtitleCacheKey;
     private String progressKey;
@@ -1510,6 +1639,7 @@ public class PlayActivity extends BaseActivity {
                 parseBean.setUrl(playUrl);
             }
         }
+        acmCurrentParse = parseBean;
         doParse(parseBean);
     }
 
@@ -1569,6 +1699,7 @@ public class PlayActivity extends BaseActivity {
     private void doParse(ParseBean pb) {
         stopParse();
         initParseLoadFound();
+        acmCurrentParse = pb;
         if (pb.getType() == 4) {
             parseMix(pb,true);
         }else if (pb.getType() == 0) {

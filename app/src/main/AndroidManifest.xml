@@ -119,6 +119,13 @@
                 <action android:name="android.content.movie.detail.Action" />
             </intent-filter>
         </receiver>
+        <receiver android:name=".receiver.AutoPlayReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.github.tvbox.osc.action.AUTO_PLAY" />
+                <action android:name="com.github.tvbox.osc.action.OPEN_AND_PLAY" />
+            </intent-filter>
+        </receiver>
         <receiver android:name=".receiver.CustomWebReceiver"
             android:exported="true">
             <intent-filter>

@@ -18,6 +18,7 @@ import com.github.tvbox.osc.ui.adapter.ApiHistoryDialogAdapter;
 import com.github.tvbox.osc.ui.tv.QRCodeGen;
 import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.HawkConfig;
+import com.github.tvbox.osc.util.MoreSourceManager;
 import com.hjq.permissions.OnPermissionCallback;
 import com.hjq.permissions.XXPermissions;
 import com.orhanobut.hawk.Hawk;
@@ -98,6 +99,7 @@ public class ApiDialog extends BaseDialog {
                     if (history.size() > 20)
                         history.remove(20);
                     Hawk.put(HawkConfig.API_HISTORY, history);
+                    MoreSourceManager.addOrUpdate(null, newApi, true);
                     listener.onchange(newApi);
                     dismiss();
                 }
@@ -141,6 +143,7 @@ public class ApiDialog extends BaseDialog {
                     @Override
                     public void click(String value) {
                         inputApi.setText(value);
+                        MoreSourceManager.switchTo(value);
                         listener.onchange(value);
                         dialog.dismiss();
                     }

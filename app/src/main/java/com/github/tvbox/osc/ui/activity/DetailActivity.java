@@ -53,6 +53,7 @@ import com.github.tvbox.osc.ui.dialog.DescDialog;
 import com.github.tvbox.osc.ui.dialog.PushDialog;
 import com.github.tvbox.osc.ui.dialog.QuickSearchDialog;
 import com.github.tvbox.osc.ui.fragment.PlayFragment;
+import com.github.tvbox.osc.util.AutoChangeManager;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.ImgUtil;
@@ -143,6 +144,10 @@ public class DetailActivity extends BaseActivity {
     private List<List<VodInfo.VodSeries>> uu;
     private int GroupCount;
     private int GroupIndex = 0;
+    // voice auto-play (AUTO_PLAY / OPEN_AND_PLAY broadcast)
+    private boolean autoPlay = false;
+    private int autoEpisode = 0;
+    private String autoPlayFlag = null;
 
     // preview : true 开启 false 关闭
     VodInfo previewVodInfo = null;
@@ -465,6 +470,7 @@ public class DetailActivity extends BaseActivity {
                         vodInfo.seriesMap.get(vodInfo.playFlag).get(vodInfo.playIndex).selected = false;
                     }
                     vodInfo.playFlag = newFlag;
+                    AutoChangeManager.get().resetForManualChoice();
                     seriesFlagAdapter.notifyItemChanged(position);
                     refreshList();
                 }
@@ -501,6 +507,7 @@ public class DetailActivity extends BaseActivity {
                         seriesAdapter.notifyItemChanged(position);
                         vodInfo.playIndex = position;
                         vodInfo.playGroup = GroupIndex;
+                        AutoChangeManager.get().resetForManualChoice();
                         reload = true;
                     }
                     //解决当前集不刷新的BUG
@@ -556,6 +563,20 @@ public class DetailActivity extends BaseActivity {
                 Toast.makeText(DetailActivity.this, "已复制" + cpContent, Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+    /** Voice AUTO_PLAY / OPEN_AND_PLAY: open the full player directly. */
+    private void jumpToPlayFull() {
+        if (vodInfo != null && vodInfo.seriesMap != null
+                && vodInfo.seriesMap.get(vodInfo.playFlag) != null
+                && vodInfo.seriesMap.get(vodInfo.playFlag).size() > 0) {
+            preFlag = vodInfo.playFlag;
+            insertVod(firstsourceKey, vodInfo);
+            Bundle bundle = new Bundle();
+            bundle.putString("sourceKey", sourceKey);
+            bundle.putSerializable("VodInfo", vodInfo);
+            jumpActivity(PlayActivity.class, bundle);
+        }
     }
 
     private void jumpToPlay() {
@@ -746,6 +767,7 @@ public class DetailActivity extends BaseActivity {
                     vodInfo.setVideo(mVideo);
                     vodInfo.sourceKey = mVideo.sourceKey;
                     sourceKey = mVideo.sourceKey;
+                    AutoChangeManager.get().beginTitle(sourceKey, vodId, mVideo.name);
 
                     tvName.setText(mVideo.name);
                     setTextShow(tvSite, getString(R.string.det_source), ApiConfig.get().getSource(firstsourceKey).getName());
@@ -800,6 +822,18 @@ public class DetailActivity extends BaseActivity {
                         if (vodInfo.playFlag == null || !vodInfo.seriesMap.containsKey(vodInfo.playFlag))
                             vodInfo.playFlag = (String) vodInfo.seriesMap.keySet().toArray()[0];
 
+                        if (autoPlay) {
+                            if (!TextUtils.isEmpty(autoPlayFlag) && vodInfo.seriesMap.containsKey(autoPlayFlag)) {
+                                vodInfo.playFlag = autoPlayFlag;
+                            }
+                            List<VodInfo.VodSeries> curSeries = vodInfo.seriesMap.get(vodInfo.playFlag);
+                            if (curSeries != null && curSeries.size() > 0) {
+                                vodInfo.playIndex = Math.min(autoEpisode, curSeries.size() - 1);
+                                vodInfo.playGroup = 0;
+                                vodInfo.playNote = curSeries.get(vodInfo.playIndex).name;
+                            }
+                        }
+
                         int flagScrollTo = 0;
                         for (int j = 0; j < vodInfo.seriesFlags.size(); j++) {
                             VodInfo.VodSeriesFlag flag = vodInfo.seriesFlags.get(j);
@@ -814,7 +848,10 @@ public class DetailActivity extends BaseActivity {
                         mGridViewFlag.scrollToPosition(flagScrollTo);
 
                         refreshList();
-                        if (showPreview) {
+                        if (autoPlay) {
+                            autoPlay = false;
+                            jumpToPlayFull();
+                        } else if (showPreview) {
                             jumpToPlay();
                             llPlayerFragmentContainer.setVisibility(View.VISIBLE);
                             llPlayerFragmentContainerBlock.setVisibility(View.VISIBLE);
@@ -857,8 +894,33 @@ public class DetailActivity extends BaseActivity {
         Intent intent = getIntent();
         if (intent != null && intent.getExtras() != null) {
             Bundle bundle = intent.getExtras();
+            parseAutoExtras(bundle);
             loadDetail(bundle.getString("id", null), bundle.getString("sourceKey", ""));
         }
+    }
+
+    private void parseAutoExtras(Bundle bundle) {
+        autoPlay = bundle.getBoolean("autoplay", false);
+        autoEpisode = Math.max(0, bundle.getInt("episode", 0));
+        autoPlayFlag = bundle.getString("playFlag");
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null || intent.getExtras() == null) {
+            return;
+        }
+        setIntent(intent);
+        autoPlay = false;
+        autoPlayFlag = null;
+        autoEpisode = 0;
+        if (playFragment != null) {
+            previewVodInfo = null;
+        }
+        Bundle bundle = intent.getExtras();
+        parseAutoExtras(bundle);
+        loadDetail(bundle.getString("id", null), bundle.getString("sourceKey", ""));
     }
 
     private void loadDetail(String vid, String key) {

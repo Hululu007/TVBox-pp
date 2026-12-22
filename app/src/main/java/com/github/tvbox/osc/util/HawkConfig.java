@@ -13,6 +13,8 @@ public class HawkConfig {
     // URL Configurations
     public static final String API_URL = "api_url";
     public static final String API_HISTORY = "api_history";
+    public static final String API_URL_BEAN = "api_url_bean";
+    public static final String API_HISTORY_LIST = "api_history_list";
     public static final String LIVE_URL = "live_url";
     public static final String LIVE_HISTORY = "live_history";
     public static final String EPG_URL = "epg_url";
@@ -53,6 +55,7 @@ public class HawkConfig {
     public static final String SEARCH_VIEW = "search_view";
     public static final String SEARCH_THREADS = "search_threads";     // concurrent search threads (default 5)
     public static final String AUTO_CHANGE_SOURCE = "auto_change_source"; // auto switch parse/line/site on failure     // 0 列表 1 缩略图
+    public static final String PLAY_URL_CACHE = "play_url_cache_enabled"; // cache resolved stream URL (24h)
     public static final String SOURCES_FOR_SEARCH = "checked_sources_for_search";
     public static final String STORAGE_DRIVE_SORT = "storage_drive_sort";
     public static final String SUBTITLE_TEXT_SIZE = "subtitle_text_size";

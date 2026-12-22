@@ -78,6 +78,23 @@ sh ./gradlew --no-daemon app:assembleArmeabiGenericNormalDebug
 - 播放失败自动重试（现有）：`PlayActivity.autoRetry()` / `PlayFragment.autoRetry()`（只会切播放器 + 重播一次，**不会换解析/换线路/换站点**）
 - 搜索数据结构：`bean/Movie.java` 的 `Movie.Video`（`id/sourceKey/name/year/note/type/pic/...`）
 
+### 自动换源 / 线路缓存 / 多仓 / 语音自动播放（本次提交）
+
+1. **`util/AutoChangeManager.java`（新增）**：自动换源管理单例
+   - 开关：`HawkConfig.AUTO_CHANGE_SOURCE`（默认 true）、`PLAY_URL_CACHE`（默认 true）
+   - 失败三级回退：缓存失效重取 → 换解析器（`nextParse`，优先 type 1/4）→ 换线路（`nextFlag`）→ 换站点（`nextSite`，基于最近一次聚搜结果 `SearchResultStore`，打开 `DetailActivity` 带 `autoplay=true`）；记录已试集合防止死循环
+   - 线路缓存：key = `play_url_cache_v2_<md5(sourceKey|id|playFlag|episode)>`，值 JSON `{u,t,h}`（URL/时间/headers），TTL 24h，最多记录 200 个 key；播放失败自动清除并重取
+2. **`util/SearchResultStore.java`（新增）**：内存保存最近一次聚搜结果，进程被杀后回退读取 `xiri_search.json`
+3. **`receiver/AutoPlayReceiver.java`（新增）**：广播 `com.github.tvbox.osc.action.AUTO_PLAY`（`sourceKey+id+可选 episode/playFlag` 或 `title+index` 从最近聚搜结果选片）与 `com.github.tvbox.osc.action.OPEN_AND_PLAY`（同 AUTO_PLAY），自动打开详情并全屏播放，回传 `com.github.tvbox.osc.action.AUTO_PLAY_RESULT`（`ok/message/title/sourceKey/id/episode`）
+4. **`DetailActivity.java`**：解析 `autoplay/episode/playFlag/title` extras；`onNewIntent` 支持复用；加载完成后自动 `jumpToPlayFull()` 全屏播放；手动切换线路/选集时重置自动换源记录
+5. **`PlayActivity.java` / `PlayFragment.java`**：`errorWithRetry` 前接入 `autoChange(err)`；起播先查缓存命中直接播放；`playUrl()` 成功时写入缓存
+6. **设置页**：`fragment_model.xml` 与 `layout-v21/fragment_model.xml` 都新增“自动换源”“线路缓存”“仓库管理”入口（注意 v21 覆盖手机布局）；`ModelSettingFragment` 增加开关与仓库管理对话框
+7. **多仓管理**：`bean/MoreSourceBean.java` + `util/MoreSourceManager.java`
+   - Hawk key：`api_url_bean`（JSON 数组，含 `sourceName/sourceUrl/localLineUrls/isLocalPackage/isSelected/showDelete`）、`api_history_list`
+   - 首次使用自动从 `api_url`/`api_history` 迁移；切换/删除仓库同步写回 `api_url` 与 `api_history`，删除当前仓库自动切到下一个；在源地址对话框提交/选择历史时自动登记仓库
+   - 设置页“仓库管理”可点击切换（`HomeActivity.reHome` 重载）或删除
+8. **构建优化**：`gradle.properties` 开启 `org.gradle.parallel=true`、`org.gradle.caching=true`、`org.gradle.configureondemand=true`、`-Dfile.encoding=UTF-8`；CI 增加 `actions/cache@v4` 缓存 `~/.gradle/caches` 与 `~/.gradle/wrapper`，构建加 `--stacktrace`
+
 ---
 
 ## 3. 待办（按优先级）

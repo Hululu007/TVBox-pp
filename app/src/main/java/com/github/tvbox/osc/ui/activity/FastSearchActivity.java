@@ -30,6 +30,7 @@ import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.orhanobut.hawk.Hawk;
 import com.github.tvbox.osc.util.SearchHelper;
+import com.github.tvbox.osc.util.SearchResultStore;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -528,6 +529,8 @@ public class FastSearchActivity extends BaseActivity {
     private void broadcastSearchResult() {
         try {
             List<Movie.Video> list = searchAdapter.getData();
+            // keep the results in memory for auto-change-site / AUTO_PLAY
+            SearchResultStore.set(searchTitle, list);
             JsonArray arr = new JsonArray();
             for (Movie.Video v : list) {
                 if (v == null) continue;

@@ -16,10 +16,12 @@ import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.BaseActivity;
 import com.github.tvbox.osc.base.BaseLazyFragment;
+import com.github.tvbox.osc.bean.MoreSourceBean;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.player.thirdparty.Kodi;
 import com.github.tvbox.osc.player.thirdparty.MXPlayer;
 import com.github.tvbox.osc.player.thirdparty.ReexPlayer;
+import com.github.tvbox.osc.ui.activity.HomeActivity;
 import com.github.tvbox.osc.ui.activity.SettingActivity;
 import com.github.tvbox.osc.ui.adapter.ApiHistoryDialogAdapter;
 import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
@@ -32,9 +34,11 @@ import com.github.tvbox.osc.ui.dialog.MediaSettingDialog;
 import com.github.tvbox.osc.ui.dialog.ResetDialog;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.dialog.XWalkInitDialog;
+import com.github.tvbox.osc.util.AutoChangeManager;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HistoryHelper;
+import com.github.tvbox.osc.util.MoreSourceManager;
 import com.github.tvbox.osc.util.OkGoHelper;
 import com.github.tvbox.osc.util.PlayerHelper;
 import com.lzy.okgo.OkGo;
@@ -77,6 +81,9 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private TextView tvScale;
     private TextView tvPlay;
     private TextView tvVideoPurifyText;
+    private TextView tvAutoChangeText;
+    private TextView tvPlayCacheText;
+    private TextView tvMoreSource;
 
     // System Section
     private TextView tvLocale;
@@ -126,6 +133,12 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvPlay.setText(PlayerHelper.getPlayerName(Hawk.get(HawkConfig.PLAY_TYPE, 0)));
         tvVideoPurifyText = findViewById(R.id.tvVideoPurifyText);
         tvVideoPurifyText.setText(Hawk.get(HawkConfig.VIDEO_PURIFY, true) ? "开启" : "关闭");
+        tvAutoChangeText = findViewById(R.id.tvAutoChangeText);
+        tvAutoChangeText.setText(Hawk.get(HawkConfig.AUTO_CHANGE_SOURCE, true) ? "开启" : "关闭");
+        tvPlayCacheText = findViewById(R.id.tvPlayCacheText);
+        tvPlayCacheText.setText(Hawk.get(HawkConfig.PLAY_URL_CACHE, true) ? "开启" : "关闭");
+        tvMoreSource = findViewById(R.id.tvMoreSource);
+        refreshMoreSourceText();
         // System Section
         tvLocale = findViewById(R.id.tvLocale);
         tvLocale.setText(getLocaleView(Hawk.get(HawkConfig.HOME_LOCALE, 0)));
@@ -164,7 +177,9 @@ public class ModelSettingFragment extends BaseLazyFragment {
                     @Override
                     public void onchange(String api) {
                         Hawk.put(HawkConfig.API_URL, api);
+                        MoreSourceManager.addOrUpdate(null, api, true);
                         tvApi.setText(api);
+                        refreshMoreSourceText();
                     }
                 });
                 dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
@@ -192,8 +207,10 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 dialog.setAdapter(new ApiHistoryDialogAdapter.SelectDialogInterface() {
                     @Override
                     public void click(String api) {
+                        MoreSourceManager.switchTo(api);
                         Hawk.put(HawkConfig.API_URL, api);
                         tvApi.setText(api);
+                        refreshMoreSourceText();
                         dialog.dismiss();
                     }
 
@@ -359,6 +376,35 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 FastClickCheckUtil.check(v);
                 Hawk.put(HawkConfig.SHOW_PREVIEW, !Hawk.get(HawkConfig.SHOW_PREVIEW, true));
                 tvShowPreviewText.setText(Hawk.get(HawkConfig.SHOW_PREVIEW, true) ? "开启" : "关闭");
+            }
+        });
+        // Switch for Auto Change Parse/Line/Site ------------------
+        findViewById(R.id.llAutoChange).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                Hawk.put(HawkConfig.AUTO_CHANGE_SOURCE, !Hawk.get(HawkConfig.AUTO_CHANGE_SOURCE, true));
+                tvAutoChangeText.setText(Hawk.get(HawkConfig.AUTO_CHANGE_SOURCE, true) ? "开启" : "关闭");
+            }
+        });
+        // Switch for resolved URL cache --------------------------
+        findViewById(R.id.llPlayCache).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                Hawk.put(HawkConfig.PLAY_URL_CACHE, !Hawk.get(HawkConfig.PLAY_URL_CACHE, true));
+                tvPlayCacheText.setText(Hawk.get(HawkConfig.PLAY_URL_CACHE, true) ? "开启" : "关闭");
+                if (!Hawk.get(HawkConfig.PLAY_URL_CACHE, true)) {
+                    AutoChangeManager.get().clearAllCache();
+                }
+            }
+        });
+        // Multi repository management ------------------------------
+        findViewById(R.id.llMoreSource).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                showMoreSourceDialog();
             }
         });
         // Select Screen Ratio -------------------------------------
@@ -882,4 +928,55 @@ public class ModelSettingFragment extends BaseLazyFragment {
         //  System.exit(0);
     }
 
+
+    private void refreshMoreSourceText() {
+        if (tvMoreSource == null) return;
+        ArrayList<MoreSourceBean> list = MoreSourceManager.getList();
+        MoreSourceBean cur = MoreSourceManager.find(list, String.valueOf(Hawk.get(HawkConfig.API_URL, "")));
+        String name = cur != null ? cur.getSourceName() : MoreSourceManager.nameFromUrl(String.valueOf(Hawk.get(HawkConfig.API_URL, "")));
+        tvMoreSource.setText(list.size() + " 个仓库 · 当前：" + name);
+    }
+
+    private void showMoreSourceDialog() {
+        final ArrayList<MoreSourceBean> list = MoreSourceManager.getList();
+        final ArrayList<String> labels = new ArrayList<>();
+        int idx = 0;
+        for (int i = 0; i < list.size(); i++) {
+            labels.add(MoreSourceManager.label(list.get(i)));
+            if (list.get(i).isSelected()) idx = i;
+        }
+        if (labels.isEmpty()) {
+            Toast.makeText(mActivity, "请先在源地址中添加仓库", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ApiHistoryDialog dialog = new ApiHistoryDialog(mActivity);
+        dialog.setTip("仓库管理（点击切换 / 删除按钮移除）");
+        dialog.setAdapter(new ApiHistoryDialogAdapter.SelectDialogInterface() {
+            @Override
+            public void click(String value) {
+                String url = MoreSourceManager.urlFromLabel(value);
+                MoreSourceManager.switchTo(url);
+                tvApi.setText(url);
+                refreshMoreSourceText();
+                dialog.dismiss();
+                Toast.makeText(mActivity, "已切换仓库，正在重新加载", Toast.LENGTH_SHORT).show();
+                HomeActivity.reHome(mActivity);
+            }
+
+            @Override
+            public void del(String value, ArrayList<String> data) {
+                String url = MoreSourceManager.urlFromLabel(value);
+                boolean wasCur = MoreSourceManager.norm(String.valueOf(Hawk.get(HawkConfig.API_URL, ""))).equals(url);
+                MoreSourceManager.remove(url);
+                String now = String.valueOf(Hawk.get(HawkConfig.API_URL, ""));
+                tvApi.setText(now);
+                refreshMoreSourceText();
+                if (wasCur && !now.isEmpty()) {
+                    Toast.makeText(mActivity, "已切换到其他仓库，正在重新加载", Toast.LENGTH_SHORT).show();
+                    HomeActivity.reHome(mActivity);
+                }
+            }
+        }, labels, idx);
+        dialog.show();
+    }
 }
