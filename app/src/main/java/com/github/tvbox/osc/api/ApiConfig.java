@@ -137,27 +137,25 @@ public class ApiConfig {
         return "".getBytes();
     }
 
-    public void loadConfig(boolean useCache, LoadConfigCallback callback, Activity activity) {
-        // Embedded Source : Update in Strings.xml if required
-        String apiUrl = Hawk.get(HawkConfig.API_URL, HomeActivity.getRes().getString(R.string.app_source));
-        if (apiUrl.isEmpty()) {
-            callback.error("源地址为空");
-            return;
-        }
-        File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(apiUrl));
-        if (useCache && cache.exists()) {
-            try {
-                parseJson(apiUrl, cache);
-                callback.success();
-                return;
-            } catch (Throwable th) {
-                th.printStackTrace();
-            }
-        }
-        String TempKey = null, configUrl = "", pk = ";pk;";
+    /** 后台比对云端配置时的回调，仅在配置确实发生变化时触发 */
+    public interface ConfigRefreshListener {
+        void onConfigUpdated(boolean spiderChanged);
+    }
+
+    private static volatile ConfigRefreshListener configRefreshListener = null;
+    private static volatile boolean configRefreshing = false;
+    private static volatile long lastConfigRefresh = 0;
+    private static final long CONFIG_REFRESH_INTERVAL = 30 * 1000L;
+
+    public static void setConfigRefreshListener(ConfigRefreshListener listener) {
+        configRefreshListener = listener;
+    }
+
+    private String[] resolveConfigUrl(String apiUrl) {
+        String tempKey = null, configUrl = "", pk = ";pk;";
         if (apiUrl.contains(pk)) {
             String[] a = apiUrl.split(pk);
-            TempKey = a[1];
+            tempKey = a[1];
             if (apiUrl.startsWith("clan")) {
                 configUrl = clanToAddress(a[0]);
             } else if (apiUrl.startsWith("http")) {
@@ -172,40 +170,109 @@ public class ApiConfig {
         } else {
             configUrl = apiUrl;
         }
+        return new String[]{configUrl, tempKey};
+    }
+
+    private static String readCacheText(File cache) {
+        try {
+            if (!cache.exists()) return null;
+            byte[] bytes = FileUtils.readSimple(cache);
+            return bytes == null ? null : new String(bytes, "UTF-8");
+        } catch (Throwable th) {
+            return null;
+        }
+    }
+
+    private static String normalizeConfig(String text) {
+        return text == null ? "" : text.trim().replace("\r\n", "\n");
+    }
+
+    private static void saveCache(File cache, String json) {
+        try {
+            File dir = cache.getParentFile();
+            if (dir != null && !dir.exists()) dir.mkdirs();
+            FileUtils.writeSimple(json.getBytes("UTF-8"), cache);
+        } catch (Throwable th) {
+            th.printStackTrace();
+        }
+    }
+
+    private void invalidateJarCache(String spider) {
+        if (TextUtils.isEmpty(spider)) return;
+        String jarUrl = spider.split(";md5;")[0].replace("img+", "");
+        File jar = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/csp/" + MD5.string2MD5(jarUrl) + ".jar");
+        if (jar.exists()) jar.delete();
+        clearJarLoader();
+    }
+
+    /** 冷启动先用本地缓存出画面，云端拉取放到后台，内容有差异才更新缓存与界面 */
+    private void refreshConfigInBackground(String apiUrl, File cache) {
+        long now = System.currentTimeMillis();
+        if (configRefreshing || now - lastConfigRefresh < CONFIG_REFRESH_INTERVAL) return;
+        configRefreshing = true;
+        lastConfigRefresh = now;
+        try {
+            String[] urls = resolveConfigUrl(apiUrl);
+            fetchConfig(apiUrl, urls[0], urls[1], cache, null, true);
+        } catch (Throwable th) {
+            configRefreshing = false;
+            th.printStackTrace();
+        }
+    }
+
+    private void fetchConfig(final String apiUrl, String configUrl, final String configKey,
+                             final File cache, final LoadConfigCallback callback, final boolean background) {
         System.out.println("API URL :" + configUrl);
-        String configKey = TempKey;
+        final String oldSpider = background ? getSpider() : "";
         OkGo.<String>get(configUrl)
                 .headers("User-Agent", userAgent)
                 .headers("Accept", requestAccept)
                 .execute(new AbsCallback<String>() {
                     @Override
                     public void onSuccess(Response<String> response) {
+                        if (background) configRefreshing = false;
+                        String oldText = background ? readCacheText(cache) : null;
                         try {
                             String json = response.body();
-                            parseJson(apiUrl, json);
-                            try {
-                                File cacheDir = cache.getParentFile();
-                                if (!cacheDir.exists())
-                                    cacheDir.mkdirs();
-                                if (cache.exists())
-                                    cache.delete();
-                                FileOutputStream fos = new FileOutputStream(cache);
-                                fos.write(json.getBytes("UTF-8"));
-                                fos.flush();
-                                fos.close();
-                            } catch (Throwable th) {
-                                th.printStackTrace();
+                            if (background && normalizeConfig(oldText).equals(normalizeConfig(json))) {
+                                LOG.i("配置无变化，跳过后台刷新");
+                                return;
                             }
-                            callback.success();
+                            parseJson(apiUrl, json);
+                            saveCache(cache, json);
+                            lastConfigRefresh = System.currentTimeMillis();
+                            if (background) {
+                                boolean spiderChanged = !TextUtils.equals(oldSpider, getSpider());
+                                if (spiderChanged) invalidateJarCache(getSpider());
+                                ConfigRefreshListener listener = configRefreshListener;
+                                if (listener != null) listener.onConfigUpdated(spiderChanged);
+                            } else if (callback != null) {
+                                callback.success();
+                            }
                         } catch (Throwable th) {
                             th.printStackTrace();
-                            callback.error("解析配置失败");
+                            if (background) {
+                                // 云端配置异常时回滚到旧缓存，避免影响正在使用的界面
+                                if (oldText != null) {
+                                    try {
+                                        parseJson(apiUrl, oldText);
+                                        saveCache(cache, oldText);
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            } else if (callback != null) {
+                                callback.error("解析配置失败");
+                            }
                         }
                     }
 
                     @Override
                     public void onError(Response<String> response) {
                         super.onError(response);
+                        if (background) {
+                            configRefreshing = false;
+                            return;
+                        }
                         if (cache.exists()) {
                             try {
                                 parseJson(apiUrl, cache);
@@ -234,6 +301,28 @@ public class ApiConfig {
                 });
     }
 
+    public void loadConfig(boolean useCache, LoadConfigCallback callback, Activity activity) {
+        // Embedded Source : Update in Strings.xml if required
+        String apiUrl = Hawk.get(HawkConfig.API_URL, HomeActivity.getRes().getString(R.string.app_source));
+        if (apiUrl.isEmpty()) {
+            callback.error("源地址为空");
+            return;
+        }
+        File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(apiUrl));
+        if (useCache && cache.exists()) {
+            try {
+                parseJson(apiUrl, cache);
+                callback.success();
+                refreshConfigInBackground(apiUrl, cache);
+                return;
+            } catch (Throwable th) {
+                th.printStackTrace();
+            }
+        }
+        String[] urls = resolveConfigUrl(apiUrl);
+        fetchConfig(apiUrl, urls[0], urls[1], cache, callback, false);
+    }
+
     public void loadJar(boolean useCache, String spider, LoadConfigCallback callback) {
         String[] urls = spider.split(";md5;");
         String jarUrl = urls[0];
@@ -243,10 +332,10 @@ public class ApiConfig {
             if (cache.exists() && (useCache || MD5.getFileMd5(cache).equalsIgnoreCase(md5))) {
                 if (jarLoader.load(cache.getAbsolutePath())) {
                     callback.success();
-                } else {
-                    callback.error("从缓存加载jar失败");
+                    return;
                 }
-                return;
+                LOG.e("从缓存加载jar失败，删除损坏缓存后重新下载");
+                cache.delete();
             }
         }else {
             if (Boolean.parseBoolean(jarCache) && cache.exists() && !FileUtils.isWeekAgo(cache)) {

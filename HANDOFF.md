@@ -207,3 +207,4 @@ $ADB -s $D shell "logcat -d -s XiriBridge:*"
 - 同配置源加载失败修复：`ApiConfig.parseJson` 对 `lives` 无 `type` 字段不再 NPE；`HomeActivity.onPause` 只移除时钟任务，不再清掉配置/Jar 加载回调（系统权限弹窗导致卡 loading）。
 - 首页默认推荐模式对齐影视仓：`App.initParams()` 中 `HOME_REC` 默认 `0`（豆瓣热播）。老用户若已存 `home_rec=1`，可在设置中切换，或用 frida 调用 `Hawk.put("home_rec", Integer.valueOf(0))` 后重启首页。
 - Frida 动态调试环境（沙箱外系统 Python）：`C:/Users/10456/AppData/Local/Programs/Python/Python313/Scripts/frida.exe`（17.32.1，frida-tools 14.13.2）以及 `C:/Users/10456/tools/frida/venv16/`（frida 16.1.0，Java 桥接在 Android 9 32 位正常）；盒子端 `/data/local/tmp/frida-server`（16.1.0 android-arm）。代理：`http://127.0.0.1:7897`。
+- 冷启动配置加载优化：`ApiConfig.loadConfig` 在存在本地缓存时立即解析缓存并回调成功，同时后台异步拉取云端配置；归一化比对内容一致则跳过，有差异才写回缓存、重新解析并在 spider 变化时清 jar 缓存，通过 `ConfigRefreshListener` 通知 HomeActivity 无感刷新（仅 spider 变化时重载页面）。`HomeActivity` 默认 `useCache=true`，`loadJar` 缓存损坏时自动删除并重下。frida 实测：到 `getSort` 从 ~4.56s 降到 ~3.70s（配置阶段 1.88s→0.28s），后台差异更新实测可触发界面刷新且缓存回写。

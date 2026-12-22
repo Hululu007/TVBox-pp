@@ -139,11 +139,12 @@ public class HomeActivity extends BaseActivity {
         App.startWebserver();
         initView();
         initViewModel();
-        useCacheConfig = false;
+        // 冷启动优先用本地缓存出画面，云端配置比对在 ApiConfig 后台异步进行
+        useCacheConfig = true;
         Intent intent = getIntent();
         if (intent != null && intent.getExtras() != null) {
             Bundle bundle = intent.getExtras();
-            useCacheConfig = bundle.getBoolean("useCache", false);
+            useCacheConfig = bundle.getBoolean("useCache", true);
         }
         initData();
     }
@@ -594,6 +595,19 @@ public class HomeActivity extends BaseActivity {
     protected void onResume() {
         super.onResume();
 
+        // 仅在前台监听后台配置更新，避免 Activity 重建时监听器被旧实例清空
+        ApiConfig.setConfigRefreshListener(spiderChanged -> mHandler.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (spiderChanged) {
+                Toast.makeText(HomeActivity.this, "配置已更新，正在重新加载", Toast.LENGTH_SHORT).show();
+                reloadHome();
+            } else {
+                dataInitOk = true;
+                jarInitOk = true;
+                initData();
+            }
+        }));
+
         // takagen99 : Switch to show / hide source title
         SourceBean home = ApiConfig.get().getHomeSourceBean();
         if (Hawk.get(HawkConfig.HOME_SHOW_SOURCE, false)) {
@@ -611,6 +625,7 @@ public class HomeActivity extends BaseActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        ApiConfig.setConfigRefreshListener(null);
         // 仅移除时钟刷新任务，保留配置/Jar 加载等一次性回调，避免被系统权限弹窗打断后卡在加载页
         mHandler.removeCallbacks(mRunnable);
     }
