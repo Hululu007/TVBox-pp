@@ -73,4 +73,6 @@
     <dimen name="vs_640">640mm</dimen>
     <dimen name="vs_720">720mm</dimen>
     <dimen name="vs_960">960mm</dimen>
+    <dimen name="ts_28">28mm</dimen>
+    <dimen name="vs_28">28mm</dimen>
 </resources>

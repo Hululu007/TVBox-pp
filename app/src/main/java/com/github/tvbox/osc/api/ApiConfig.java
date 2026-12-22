@@ -492,17 +492,17 @@ public class ApiConfig {
                 } else {
 
                     // if FongMi Live URL Formatting exists
-                    if (!lives.contains("type")) {
+                    if (!livesOBJ.has("url") && !livesOBJ.has("playerType")) {
                         loadLives(infoJson.get("lives").getAsJsonArray());
                     } else {
                         JsonObject fengMiLives = infoJson.get("lives").getAsJsonArray().get(0).getAsJsonObject();
                         Hawk.put(HawkConfig.LIVE_PLAYER_TYPE, DefaultConfig.safeJsonInt(fengMiLives, "playerType", -1));
-                        String type = fengMiLives.get("type").getAsString();
+                        String type = (fengMiLives.has("type") && !fengMiLives.get("type").isJsonNull()) ? fengMiLives.get("type").getAsString() : "0";
                         if (type.equals("0")) {
                             String url = fengMiLives.get("url").getAsString();
 
                             // takagen99 : Getting EPG URL from File Config & put into Settings
-                            if (fengMiLives.has("epg")) {
+                            if (fengMiLives.has("epg") && !fengMiLives.get("epg").isJsonNull()) {
                                 String epg = fengMiLives.get("epg").getAsString();
                                 System.out.println("EPG URL :" + epg);
                                 putEPGHistory(epg);

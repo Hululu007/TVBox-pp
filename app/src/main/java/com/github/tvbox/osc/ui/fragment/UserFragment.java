@@ -1,26 +1,45 @@
 package com.github.tvbox.osc.ui.fragment;
 
 import android.content.Intent;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
+import android.text.TextUtils;
+import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.animation.BounceInterpolator;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.core.content.ContextCompat;
 
 import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.BaseLazyFragment;
+import com.github.tvbox.osc.bean.HomeTabBean;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.VodInfo;
 import com.github.tvbox.osc.cache.RoomDataManger;
-import com.github.tvbox.osc.event.ServerEvent;
-import com.github.tvbox.osc.ui.activity.*;
+import com.github.tvbox.osc.ui.activity.CollectActivity;
+import com.github.tvbox.osc.ui.activity.DetailActivity;
+import com.github.tvbox.osc.ui.activity.DriveActivity;
+import com.github.tvbox.osc.ui.activity.FastSearchActivity;
+import com.github.tvbox.osc.ui.activity.HistoryActivity;
+import com.github.tvbox.osc.ui.activity.HomeActivity;
+import com.github.tvbox.osc.ui.activity.LivePlayActivity;
+import com.github.tvbox.osc.ui.activity.PushActivity;
+import com.github.tvbox.osc.ui.activity.SearchActivity;
+import com.github.tvbox.osc.ui.activity.SettingActivity;
 import com.github.tvbox.osc.ui.adapter.HomeHotVodAdapter;
+import com.github.tvbox.osc.ui.dialog.ApiDialog;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
+import com.github.tvbox.osc.util.HomeTabManager;
+import com.github.tvbox.osc.util.MoreSourceManager;
 import com.github.tvbox.osc.util.UA;
-import com.github.tvbox.osc.util.ImgUtil;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -40,23 +59,16 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
 
+import me.jessyan.autosize.utils.AutoSizeUtils;
+
 /**
- * @author pj567
- * @date :2021/3/9
- * @description:
+ * 影视仓风格首页：顶部快捷按钮（历史/直播/搜索/配置/线路/网盘/收藏/推送/设置）+ 热播/推荐/历史海报墙。
  */
 public class UserFragment extends BaseLazyFragment implements View.OnClickListener {
-    private LinearLayout tvDrive;
-    private LinearLayout tvLive;
-    private LinearLayout tvSearch;
-    private LinearLayout tvSetting;
-    private LinearLayout tvHistory;
-    private LinearLayout tvCollect;
-    private LinearLayout tvPush;
-    public static HomeHotVodAdapter homeHotVodAdapter;
+    private LinearLayout homeTabContainer;
     private List<Movie.Video> homeSourceRec;
-    public static TvRecyclerView tvHotListForGrid;
-    public static TvRecyclerView tvHotListForLine;
+    public static HomeHotVodAdapter homeHotVodAdapter;
+    public static TvRecyclerView tvHotList;
 
     public static UserFragment newInstance() {
         return new UserFragment();
@@ -72,20 +84,79 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
     }
 
     @Override
+    protected int getLayoutResID() {
+        return R.layout.fragment_user;
+    }
+
+    @Override
+    protected void init() {
+        EventBus.getDefault().register(this);
+        homeTabContainer = findViewById(R.id.home_tab_container);
+        buildHomeTabs();
+
+        tvHotList = findViewById(R.id.tvHotList);
+        tvHotList.setHasFixedSize(true);
+        tvHotList.setLayoutManager(new V7GridLayoutManager(mContext, 5));
+        homeHotVodAdapter = new HomeHotVodAdapter();
+        homeHotVodAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
+            @Override
+            public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                Movie.Video video = (Movie.Video) adapter.getItem(position);
+                if (video == null || ApiConfig.get().getSourceBeanList().isEmpty()) return;
+                if (TextUtils.isEmpty(video.id) || video.id.startsWith("msearch:")) {
+                    Intent intent = new Intent(mContext, FastSearchActivity.class);
+                    intent.putExtra("title", video.name);
+                    intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    mActivity.startActivity(intent);
+                    return;
+                }
+                Bundle bundle = new Bundle();
+                bundle.putString("id", video.id);
+                bundle.putString("sourceKey", video.sourceKey);
+                bundle.putBoolean("NeedResearch", true);
+                bundle.putString("title", video.name);
+                jumpActivity(DetailActivity.class, bundle);
+            }
+        });
+        homeHotVodAdapter.setOnItemLongClickListener(new BaseQuickAdapter.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(BaseQuickAdapter adapter, View view, int position) {
+                Movie.Video video = (Movie.Video) adapter.getItem(position);
+                if (video == null || ApiConfig.get().getSourceBeanList().isEmpty()) return false;
+                Intent intent = new Intent(mContext, FastSearchActivity.class);
+                intent.putExtra("title", video.name);
+                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                mActivity.startActivity(intent);
+                return true;
+            }
+        });
+        tvHotList.setOnItemListener(new TvRecyclerView.OnItemListener() {
+            @Override
+            public void onItemPreSelected(TvRecyclerView parent, View itemView, int position) {
+                if (itemView != null) {
+                    itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300)
+                            .setInterpolator(new BounceInterpolator()).start();
+                }
+            }
+
+            @Override
+            public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
+                if (itemView != null) {
+                    itemView.animate().scaleX(1.07f).scaleY(1.07f).setDuration(300)
+                            .setInterpolator(new BounceInterpolator()).start();
+                }
+            }
+
+            @Override
+            public void onItemClick(TvRecyclerView parent, View itemView, int position) {
+            }
+        });
+        tvHotList.setAdapter(homeHotVodAdapter);
+        initHomeHotVod(homeHotVodAdapter);
+    }
+
+    @Override
     public void onFragmentResume() {
-
-        // takagen99: Initialize Icon Placement
-        if (!Hawk.get(HawkConfig.HOME_SEARCH_POSITION, true)) {
-            tvSearch.setVisibility(View.VISIBLE);
-        } else {
-            tvSearch.setVisibility(View.GONE);
-        }
-        if (!Hawk.get(HawkConfig.HOME_MENU_POSITION, true)) {
-            tvSetting.setVisibility(View.VISIBLE);
-        } else {
-            tvSetting.setVisibility(View.GONE);
-        }
-
         super.onFragmentResume();
         if (Hawk.get(HawkConfig.HOME_REC, 0) == 2) {
             List<VodInfo> allVodRecord = RoomDataManger.getAllVodRecord(20);
@@ -100,177 +171,52 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
                     vod.note = "上次看到" + vodInfo.playNote;
                 vodList.add(vod);
             }
-            homeHotVodAdapter.setNewData(vodList);
+            if (homeHotVodAdapter != null) homeHotVodAdapter.setNewData(vodList);
         }
     }
 
-    @Override
-    protected int getLayoutResID() {
-        return R.layout.fragment_user;
-    }
-    private ImgUtil.Style style;
-    @Override
-    protected void init() {
-        EventBus.getDefault().register(this);
-        tvDrive = findViewById(R.id.tvDrive);
-        tvLive = findViewById(R.id.tvLive);
-        tvSearch = findViewById(R.id.tvSearch);
-        tvSetting = findViewById(R.id.tvSetting);
-        tvCollect = findViewById(R.id.tvFavorite);
-        tvHistory = findViewById(R.id.tvHistory);
-        tvPush = findViewById(R.id.tvPush);
-        tvDrive.setOnClickListener(this);
-        tvLive.setOnClickListener(this);
-        tvSearch.setOnClickListener(this);
-        tvSetting.setOnClickListener(this);
-        tvHistory.setOnClickListener(this);
-        tvPush.setOnClickListener(this);
-        tvCollect.setOnClickListener(this);
-        tvDrive.setOnFocusChangeListener(focusChangeListener);
-        tvLive.setOnFocusChangeListener(focusChangeListener);
-        tvSearch.setOnFocusChangeListener(focusChangeListener);
-        tvSetting.setOnFocusChangeListener(focusChangeListener);
-        tvHistory.setOnFocusChangeListener(focusChangeListener);
-        tvPush.setOnFocusChangeListener(focusChangeListener);
-        tvCollect.setOnFocusChangeListener(focusChangeListener);
-        tvHotListForLine = findViewById(R.id.tvHotListForLine);
-        tvHotListForGrid = findViewById(R.id.tvHotListForGrid);
-        tvHotListForGrid.setHasFixedSize(true);
-        int spanCount = 5;
-        if (Hawk.get(HawkConfig.HOME_REC, 0) == 1 && homeSourceRec!=null) {
-            style=ImgUtil.initStyle();
-        }
-        if(style!=null && Hawk.get(HawkConfig.HOME_REC, 0) == 1) {
-            spanCount=ImgUtil.spanCountByStyle(style,spanCount);
-        }
-        tvHotListForGrid.setLayoutManager(new V7GridLayoutManager(this.mContext, spanCount)); 
-        String tvRate="";
-        if(Hawk.get(HawkConfig.HOME_REC, 0) == 0){
-            tvRate="豆瓣热播";
-        }else if(Hawk.get(HawkConfig.HOME_REC, 0) == 1){
-          tvRate= homeSourceRec != null ? "站点推荐" : "豆瓣热播";
-        }
-        homeHotVodAdapter = new HomeHotVodAdapter(style,tvRate);
-        homeHotVodAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
-            @Override
-            public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
-                if (ApiConfig.get().getSourceBeanList().isEmpty())
-                    return;
-                Movie.Video vod = ((Movie.Video) adapter.getItem(position));
-
-                // takagen99: CHeck if in Delete Mode
-                if ((vod.id != null && !vod.id.isEmpty()) && (Hawk.get(HawkConfig.HOME_REC, 0) == 2) && HawkConfig.hotVodDelete) {
-                    homeHotVodAdapter.remove(position);
-                    VodInfo vodInfo = RoomDataManger.getVodInfo(vod.sourceKey, vod.id);
-                    RoomDataManger.deleteVodRecord(vod.sourceKey, vodInfo);
-                    Toast.makeText(mContext, getString(R.string.hm_hist_del), Toast.LENGTH_SHORT).show();
-                } else if (vod.id != null && !vod.id.isEmpty()) {
-                    Bundle bundle = new Bundle();
-                    bundle.putString("id", vod.id);
-                    bundle.putString("sourceKey", vod.sourceKey);
-                    if (vod.id.startsWith("msearch:")) {
-                        bundle.putString("title", vod.name);
-                        jumpActivity(FastSearchActivity.class, bundle);
-                    } else {
-                        jumpActivity(DetailActivity.class, bundle);
-                    }
-                } else {
-                    Intent newIntent;
-                    if(Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)){
-                        newIntent = new Intent(mContext, FastSearchActivity.class);
-                    }else {
-                        newIntent = new Intent(mContext, SearchActivity.class);
-                    }
-                    newIntent.putExtra("title", vod.name);
-                    newIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                    mActivity.startActivity(newIntent);
-                }
+    private void buildHomeTabs() {
+        if (homeTabContainer == null) return;
+        homeTabContainer.removeAllViews();
+        ArrayList<HomeTabBean> tabs = HomeTabManager.getTabs();
+        int iconSize = AutoSizeUtils.mm2px(mContext, 24f);
+        for (int i = 0; i < tabs.size(); i++) {
+            HomeTabBean tab = tabs.get(i);
+            View item = LayoutInflater.from(mContext).inflate(R.layout.home_tab_view, new FrameLayout(mContext));
+            TextView tv = item.findViewById(R.id.tvName);
+            if (i == 0) {
+                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) tv.getLayoutParams();
+                lp.leftMargin = AutoSizeUtils.mm2px(mContext, 5f);
             }
-        });
-        // takagen99 : Long press to trigger Delete Mode for VOD History on Home Page
-        homeHotVodAdapter.setOnItemLongClickListener(new BaseQuickAdapter.OnItemLongClickListener() {
-            @Override
-            public boolean onItemLongClick(BaseQuickAdapter adapter, View view, int position) {
-                if (ApiConfig.get().getSourceBeanList().isEmpty())
+            tv.setText(tab.tabName);
+            tv.setId(tab.tabId.hashCode());
+            tv.setOnClickListener(this);
+            tv.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    if (v.getId() == "history".hashCode()) {
+                        HomeActivity.homeRecf();
+                        HomeActivity.reHome(mContext);
+                        return true;
+                    }
                     return false;
-                Movie.Video vod = ((Movie.Video) adapter.getItem(position));
-                // Additional Check if : Home Rec 0=豆瓣, 1=推荐, 2=历史
-                if ((vod.id != null && !vod.id.isEmpty()) && (Hawk.get(HawkConfig.HOME_REC, 0) == 2)) {
-                    HawkConfig.hotVodDelete = !HawkConfig.hotVodDelete;
-                    homeHotVodAdapter.notifyDataSetChanged();
-                } else {
-                    Intent newIntent = new Intent(mContext, FastSearchActivity.class);
-                    newIntent.putExtra("title", vod.name);
-                    newIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                    mActivity.startActivity(newIntent);
                 }
-                return true;
+            });
+            Drawable drawable = ContextCompat.getDrawable(mContext, tab.drawableId);
+            if (drawable != null) {
+                drawable.setBounds(0, 0, iconSize, iconSize);
+                tv.setCompoundDrawables(drawable, null, null, null);
             }
-        });
-        
-        tvHistory.setOnLongClickListener(new View.OnLongClickListener() {
-        	@Override
-            public boolean onLongClick(View v) {
-                HomeActivity.homeRecf();
-                return HomeActivity.reHome(mContext);
-            }
-        });
-        
-        // Grid View
-        tvHotListForGrid.setOnItemListener(new TvRecyclerView.OnItemListener() {
-            @Override
-            public void onItemPreSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
-            }
-
-            @Override
-            public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.2f).scaleY(1.2f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
-            }
-
-            @Override
-            public void onItemClick(TvRecyclerView parent, View itemView, int position) {
-
-            }
-        });
-        tvHotListForGrid.setAdapter(homeHotVodAdapter);
-        // Line View
-        tvHotListForLine.setOnItemListener(new TvRecyclerView.OnItemListener() {
-            @Override
-            public void onItemPreSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
-            }
-
-            @Override
-            public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.2f).scaleY(1.2f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
-            }
-
-            @Override
-            public void onItemClick(TvRecyclerView parent, View itemView, int position) {
-
-            }
-        });
-        tvHotListForLine.setAdapter(homeHotVodAdapter);
-
-        initHomeHotVod(homeHotVodAdapter);
-
-        // Swifly: Home Style
-        if (Hawk.get(HawkConfig.HOME_REC_STYLE, false)) {
-            tvHotListForGrid.setVisibility(View.VISIBLE);
-            tvHotListForLine.setVisibility(View.GONE);
-        } else {
-            tvHotListForGrid.setVisibility(View.GONE);
-            tvHotListForLine.setVisibility(View.VISIBLE);
+            if (tab.visible) homeTabContainer.addView(item);
         }
     }
 
     private void initHomeHotVod(HomeHotVodAdapter adapter) {
         if (Hawk.get(HawkConfig.HOME_REC, 0) == 1) {
-            if (homeSourceRec != null) {
+            if (homeSourceRec != null && !homeSourceRec.isEmpty()) {
                 adapter.setNewData(homeSourceRec);
+                return;
             }
-            return;
         } else if (Hawk.get(HawkConfig.HOME_REC, 0) == 2) {
             return;
         }
@@ -324,53 +270,65 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
                 Movie.Video vod = new Movie.Video();
                 vod.name = obj.get("title").getAsString();
                 vod.note = obj.get("rate").getAsString();
-                vod.pic = obj.get("cover").getAsString() + "@User-Agent=" + UA.random() + "@Referer=https://www.douban.com/";                
+                vod.pic = obj.get("cover").getAsString();
                 result.add(vod);
             }
-        } catch (Throwable th) {
-
+        } catch (Throwable ignored) {
         }
         return result;
     }
 
-    private final View.OnFocusChangeListener focusChangeListener = new View.OnFocusChangeListener() {
-        @Override
-        public void onFocusChange(View v, boolean hasFocus) {
-            if (hasFocus)
-                v.animate().scaleX(1.05f).scaleY(1.05f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
-            else
-                v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
-        }
-    };
-
     @Override
     public void onClick(View v) {
-
-        // takagen99: Remove Delete Mode
-        HawkConfig.hotVodDelete = false;
-
         FastClickCheckUtil.check(v);
-        if (v.getId() == R.id.tvLive) {
+        int id = v.getId();
+        if (id == "live".hashCode()) {
             jumpActivity(LivePlayActivity.class);
-        } else if (v.getId() == R.id.tvSearch) {
+        } else if (id == "search".hashCode()) {
             jumpActivity(SearchActivity.class);
-        } else if (v.getId() == R.id.tvSetting) {
+        } else if (id == "setting".hashCode()) {
             jumpActivity(SettingActivity.class);
-        } else if (v.getId() == R.id.tvHistory) {
+        } else if (id == "history".hashCode()) {
             jumpActivity(HistoryActivity.class);
-        } else if (v.getId() == R.id.tvPush) {
+        } else if (id == "push".hashCode()) {
             jumpActivity(PushActivity.class);
-        } else if (v.getId() == R.id.tvFavorite) {
+        } else if (id == "collect".hashCode()) {
             jumpActivity(CollectActivity.class);
-        } else if (v.getId() == R.id.tvDrive) {
+        } else if (id == "drive".hashCode()) {
             jumpActivity(DriveActivity.class);
+        } else if (id == "line".hashCode()) {
+            if (mActivity instanceof HomeActivity) {
+                ((HomeActivity) mActivity).showSiteSwitch();
+            }
+        } else if (id == "config".hashCode()) {
+            showApiConfigDialog();
         }
     }
 
+    private void showApiConfigDialog() {
+        final String oldApi = String.valueOf(Hawk.get(HawkConfig.API_URL, ""));
+        final ApiDialog dialog = new ApiDialog(mActivity);
+        EventBus.getDefault().register(dialog);
+        dialog.setOnListener(new ApiDialog.OnListener() {
+            @Override
+            public void onchange(String api) {
+                Hawk.put(HawkConfig.API_URL, api);
+                MoreSourceManager.addOrUpdate(null, api, true);
+            }
+        });
+        dialog.setOnDismissListener(d -> {
+            EventBus.getDefault().unregister(dialog);
+            String now = String.valueOf(Hawk.get(HawkConfig.API_URL, ""));
+            if (!now.equals(oldApi)) {
+                Toast.makeText(mActivity, "已切换配置，正在重新加载", Toast.LENGTH_SHORT).show();
+                HomeActivity.reHome(mActivity);
+            }
+        });
+        dialog.show();
+    }
+
     @Subscribe(threadMode = ThreadMode.MAIN)
-    public void server(ServerEvent event) {
-        if (event.type == ServerEvent.SERVER_CONNECTION) {
-        }
+    public void server(com.github.tvbox.osc.event.ServerEvent event) {
     }
 
     @Override

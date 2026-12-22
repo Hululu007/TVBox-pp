@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="contentLayout" />
+    <item type="id" name="home_tab_container" />
+    <item type="id" name="ivThumb" />
+    <item type="id" name="mGridView" />
+    <item type="id" name="mViewPager" />
+    <item type="id" name="topLayout" />
+    <item type="id" name="tvActor" />
+    <item type="id" name="tvArea" />
+    <item type="id" name="tvDate" />
+    <item type="id" name="tvFilter" />
+    <item type="id" name="tvHotList" />
+    <item type="id" name="tvLang" />
+    <item type="id" name="tvName" />
+    <item type="id" name="tvNote" />
+    <item type="id" name="tvRate" />
+    <item type="id" name="tvTitle" />
+    <item type="id" name="tvYear" />
+</resources>
