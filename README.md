@@ -1,16 +1,18 @@
-# Box
+# TVBox（影视仓源码重建版）
 
-=== Source Code - Editing the app default settings ===
-/src/main/java/com/github/tvbox/osc/base/App.java
+基于 [takagen99/Box](https://github.com/takagen99/Box) 源码的影视仓重建版，目标：
 
-    private void initParams() { 
+- 补齐影视仓相对 Box 的新增功能（自动换源/线路/解析、多仓管理、线路缓存等）
+- 增强与夏杰语音的语音助手对接（搜索广播、结果回传、自动播放）
+- GitHub Actions 自动构建 APK（artifact：`TVBox-debug-armeabi`）
 
-        putDefault(HawkConfig.HOME_REC, 2);       // Home Rec 0=豆瓣, 1=推荐, 2=历史
-        putDefault(HawkConfig.PLAY_TYPE, 1);      // Player   0=系统, 1=IJK, 2=Exo
-        putDefault(HawkConfig.IJK_CODEC, "硬解码");// IJK Render 软解码, 硬解码
-        putDefault(HawkConfig.HOME_SHOW_SOURCE, true);  // true=Show, false=Not show
-        putDefault(HawkConfig.HOME_NUM, 2);       // History Number
-        putDefault(HawkConfig.DOH_URL, 2);        // DNS
-        putDefault(HawkConfig.SEARCH_VIEW, 2);    // Text or Picture
+**接手开发 / 了解现状请先读 [HANDOFF.md](HANDOFF.md)**（包含已完成改动、待办清单、构建方法、测试命令、关键文件索引）。
 
-    }
+## 快速构建
+
+```bash
+./gradlew app:assembleArmeabiGenericNormalDebug
+# 产物: app/build/outputs/apk/armeabiGenericNormal/debug/TVBox_debug-armeabi-generic-java.apk
+```
+
+需要 JDK 17 + Android SDK 34（详见 HANDOFF.md）。也可以直接 push 到 `main`，由 GitHub Actions 自动构建并上传 artifact。

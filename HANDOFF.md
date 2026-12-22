@@ -1,0 +1,181 @@
+# 交接说明（HANDOFF）
+
+本仓库是「影视仓」的**源码重建版**：以开源项目 [takagen99/Box](https://github.com/takagen99/Box) 为基座（影视仓 APK 的上游就是它），目标是补齐影视仓相对 Box 的新增功能，并增强与「夏杰语音」的语音助手对接，同时用 GitHub Actions 自动构建 APK。
+
+> 接手前先读本文件。所有改动都在 `main` 分支，构建看 Actions 产物。
+
+---
+
+## 1. 仓库与构建
+
+- 仓库：`https://github.com/zjh12120/TVBox`（public，main）
+- 基线：`takagen99/Box` 源码（已重置 git 历史，首个 commit `964db93` 为上游基线）
+- 当前最新 commit：`545f709`（语音接口改造，见第 3 节）
+- 包名：`com.github.tvbox.osc.tk`（generic flavor；与盒子上的影视仓 `com.huawei.himovceie` 可共存，互不影响）
+- 构建产物：`app/build/outputs/apk/armeabiGenericNormal/debug/TVBox_debug-armeabi-generic-java.apk`（约 36MB，debug 签名，可直接安装）
+
+### GitHub Actions
+
+`.github/workflows/build.yml`：
+
+- push 到 `main` 或手动 `workflow_dispatch` 触发
+- `ubuntu-latest` + Temurin JDK 17 + Android SDK 34（`platforms;android-34`、`build-tools;34.0.0`）
+- 执行 `./gradlew --no-daemon app:assembleArmeabiGenericNormalDebug`
+- 上传 artifact：`TVBox-debug-armeabi`
+- CI 里会把 `gradle/wrapper/gradle-wrapper.properties` 临时改成官方 `services.gradle.org`；本地文件里是腾讯镜像（国内本地构建用）
+
+### 本地构建（Windows 已验证）
+
+```bash
+# JDK 17（AGP 7.4.2 / Gradle 7.5 不支持 JDK 19）
+export JAVA_HOME="C:/path/to/jdk-17"
+# local.properties 写入 sdk.dir（不要提交）
+echo 'sdk.dir=C\:/Users/10456/android-sdk' > local.properties
+sh ./gradlew --no-daemon app:assembleArmeabiGenericNormalDebug
+```
+
+- 首次构建约 4 分钟（下载依赖），增量 2 分钟左右
+- 不需要 NDK（quickjs、ijk、p2p 等原生库都是预编译 `.so`）
+- `normal` flavor 不需要 Python；`python` flavor（`pyramid` 模块）需要本机 Python 3.8 + chaquopy 依赖，且 `pyramid/build.gradle` 里写死了 `D:/Programs/Python/Python38/python.exe`，要用需改路径（CI 目前只构建 normal）
+
+### 推送/代理注意
+
+- 环境访问 GitHub 需要走本机代理 `http://127.0.0.1:7897`：`git -c http.proxy=http://127.0.0.1:7897 push ...`
+- token 由用户提供，**不要写进仓库、脚本或文档**；推 `.github/workflows` 需要 token 有 `Contents: write` + `Workflows: write`
+
+---
+
+## 2. 已完成的改动
+
+### commit `545f709`：语音接口改造
+
+1. **`receiver/SearchReceiver.java`**
+   - 搜索广播改走 `FastSearchActivity`（聚搜页，5 线程聚合全部站点，显示 `搜索(N/M)`），与影视仓一致
+   - 支持 action：`android.content.movie.search.Action`（旧）和 `com.github.tvbox.osc.action.SEARCH`（别名，已在 `AndroidManifest.xml` 的 receiver intent-filter 里注册）
+   - extra：`title`（优先）或 `keyword`；`legacy=true` 时回退到旧 `SearchActivity`
+   - 如果 `FastSearchActivity` 已在栈中：`backActivity` + `EventBus.post(ServerEvent.SERVER_SEARCH, title)`；否则 `startActivity` 带 `title`
+
+2. **`ui/activity/FastSearchActivity.java`**
+   - 聚搜全部完成后写文件并广播：
+     - 文件：`Android/data/com.github.tvbox.osc.tk/files/xiri_search.json`（`getExternalFilesDir(null)/xiri_search.json`，UTF-8，先写 `.tmp` 再 rename）
+     - 广播：`com.github.tvbox.osc.action.SEARCH_RESULT`，extra：`title`、`count`、`path`、`json`（json 超过 200KB 时只给 path）
+     - JSON 数组每项：`sourceKey` / `sourceName` / `id` / `name` / `year` / `note` / `type` / `pic`
+     - logcat 标记：`XiriBridge`
+   - 搜索线程数可配置：`Hawk.get(HawkConfig.SEARCH_THREADS, 5)`，范围 1~16
+
+3. **`util/HawkConfig.java`**
+   - 新增 `SEARCH_THREADS = "search_threads"`、`AUTO_CHANGE_SOURCE = "auto_change_source"`（后者留给自动换源用）
+
+### 已有的可复用接口（Box 原版自带，未改动）
+
+- 打开详情：广播 `android.content.movie.detail.Action`，extra `id` + `sourceKey`（`receiver/DetailReceiver.java`，会先 finish 旧 DetailActivity 再打开）
+- 网页推送：`android.content.movie.custom.web.Action`（`CustomWebReceiver`）
+- 聚搜页入口：`FastSearchActivity`，intent extra `title`
+- 详情页内嵌预览播放：`ui/fragment/PlayFragment.java`；独立播放页：`ui/activity/PlayActivity.java`
+- 全局配置/源/解析：`api/ApiConfig.java`（`sourceBeanList`、`parseBeanList`、`vipParseFlags`、`superParse`、`JarLoader/JsLoader/PyLoader`）
+- 播放失败自动重试（现有）：`PlayActivity.autoRetry()` / `PlayFragment.autoRetry()`（只会切播放器 + 重播一次，**不会换解析/换线路/换站点**）
+- 搜索数据结构：`bean/Movie.java` 的 `Movie.Video`（`id/sourceKey/name/year/note/type/pic/...`）
+
+---
+
+## 3. 待办（按优先级）
+
+### P0：自动换源 / 换线路 / 换解析 + 线路缓存
+
+影视仓的 `AutoChangeParseManager`（smali 混淆类）提供了三级回退：“解析切换到 / 切换线路至 / 站点切换至”，并有“已开启/关闭自动换源”开关、播放失败后“重新为你发起聚搜”。Box 原版没有，需要在源码里实现：
+
+1. 开关：`Hawk.get(HawkConfig.AUTO_CHANGE_SOURCE, true)`，设置页加入口
+2. 失败触发点：
+   - `PlayFragment` / `PlayActivity` 的 `setTip(err=true)`（解析错误、嗅探失败）、播放器 `onError`（ijk/Exo 报错）
+   - 解析失败（`initParse`/`doParse` 返回空 URL）时：先换解析器（`ApiConfig.get().getParseBeanList()` / `SuperParse`）→ 再换线路（`mVodInfo.seriesFlags`，切换 `playFlag` 后重新 `play`）→ 再换站点（用片名重新聚搜，取下一个结果打开 `DetailActivity` 并自动播放）
+   - 每次切换加提示（如“正在切换解析/线路/站点…”），避免死循环（记录已尝试的 解析器/线路/站点 集合）
+3. 线路缓存：解析成功的最终 URL + headers 按 `sourceKey + id + playFlag + episode` 缓存（可带有效期/永久），下次起播先命中缓存；与自动换源联动（失败则清除该缓存项）
+4. 聚搜失败自动重搜：搜索结果为空/播放失败时用同片名重新触发 `FastSearchActivity` 或直接换下一个候选
+
+### P1：多仓管理（影视仓的 `MoreSourceBean`）
+
+- 数据模型：`sourceName` / `sourceUrl` / `localLineUrls` / `isLocalPackage` / `isSelected` / `showDelete`
+- Hawk key：`api_url_bean`（当前多仓列表）、`api_history_list`（历史），参考影视仓 APK 的 Hawk2.xml
+- 设置页/首页提供“仓库/线路列表”：添加、删除、切换、自定义配置地址；切换后重载首页（`HomeActivity.reHome`）
+- 兼容 Box 现有的单源 `api_url` / `api_history`
+
+### P1：语音助手协议（夏杰侧对接）
+
+现状已支持：
+
+```
+# 搜索（两种 action 均可）
+am broadcast -a android.content.movie.search.Action --es title '三体'
+am broadcast -a com.github.tvbox.osc.action.SEARCH --es title '三体'
+
+# 结果回调（夏杰动态注册接收；或 root 读文件）
+# action: com.github.tvbox.osc.action.SEARCH_RESULT
+# extras: title / count / path / json
+# file:   /sdcard/Android/data/com.github.tvbox.osc.tk/files/xiri_search.json
+
+# 打开详情
+am broadcast -a android.content.movie.detail.Action --es id '<id>' --es sourceKey '<sourceKey>'
+```
+
+待加（供夏杰 LLM 选片后自动播放）：
+
+- 新增广播（建议 action `com.github.tvbox.osc.action.AUTO_PLAY`）：参数 `title` + `index`（或 `sourceKey` + `id` + 可选 `episode`），逻辑：搜索结果回传后按索引打开详情并自动选中默认线路、开始播放
+- 或新增广播 `com.github.tvbox.osc.action.OPEN_AND_PLAY`：直接按 `sourceKey` + `id` 打开详情并自动播放第 0 集
+- 播放失败时把“失败原因/是否已换源”广播回夏杰（可选）
+
+### P2：其它影视仓小功能
+
+- 模糊搜索 / 精确匹配开关
+- 历史记录合并开关（`HISTORY_MERGE`）
+- 播放页点击剧集自动全屏
+- 网盘自动保存
+- 备份/恢复（影视仓 `BackUpActivity`：Hawk + DB 备份还原）
+- 壁纸切换、首页“站点推荐”、`H5Activity`、`PushDetailActivity`、`CrashActivity`
+- 扫码远程推送 / 单仓·多仓推送识别（影视仓文案）
+
+### P2：引擎/实现替换建议（需先和用户确认再动）
+
+1. **JS 爬虫引擎**：Box 自带 `util/js/SpiderJS`、`JsSpider`（旧）；影视仓用的是 FongMi 的 `SpiderFm`（`com.fongmi.quickjs` + `com.whl.quickjs`）。建议移植 `FongMi/TV` 的 JS 封装（drpy / cat.js 兼容更好，影视仓同款），替换 `JsLoader` 实现
+2. **搜索体验**：给单个源加超时（如 8s），避免个别源卡住导致一直“搜索中”；结果去重/按相关度排序；线程数已可配
+3. **播放器**：保留 ijk + Exo；建议把 `androidx.media3` 从 1.3.1 升到新版，并调整默认播放器策略（m3u8 / HEVC 优先 Exo），风险低
+4. **解析缓存**：即 P0 的线路缓存
+5. **暂不动**：OkHttp 3.12（jar 爬虫依赖 3.x API，升级风险高）；加固/混淆/统计/Bugly/Umeng 不需要复刻
+
+---
+
+## 4. 测试方法（盒子：192.168.5.170:5555，Android 9，S905L3A，root）
+
+```bash
+export MSYS_NO_PATHCONV=1
+ADB="C:/Users/10456/platform-tools/adb.exe"
+D="192.168.5.170:5555"
+$ADB connect $D
+$ADB -s $D install -r app/build/outputs/apk/armeabiGenericNormal/debug/TVBox_debug-armeabi-generic-java.apk
+# 首次需在设置里配置源地址（影视仓的配置是标准 TVBox 配置，可直接用；多仓列表在影视仓 Hawk 里加密，需要另行导出）
+$ADB -s $D shell "am start -n com.github.tvbox.osc.tk/com.github.tvbox.osc.ui.activity.HomeActivity"
+$ADB -s $D shell "logcat -c; am broadcast -a android.content.movie.search.Action --es title '三体'"
+sleep 8
+$ADB -s $D shell "cat /sdcard/Android/data/com.github.tvbox.osc.tk/files/xiri_search.json | head -c 600"
+$ADB -s $D shell "logcat -d -s XiriBridge:*"
+```
+
+- 盒子上的影视仓 `com.huawei.himovceie` 保持原样，不要卸载（测试版包名不同，可共存）
+- 之前的分析产物：影视仓反编译在 `C:/Users/10456/AppData/Local/Temp/ysc/dec`，影视仓原始数据备份 `ysc/ysc_backup.tgz`；上游 Box 克隆在 `C:/Users/10456/AppData/Local/Temp/tvbox_eval/box`（即当前工作目录，JDK17 在 `tvbox_eval/jdk17`）
+
+---
+
+## 5. 关键文件索引
+
+| 文件 | 说明 |
+|---|---|
+| `app/src/main/java/com/github/tvbox/osc/receiver/SearchReceiver.java` | 语音搜索入口（已改） |
+| `app/src/main/java/com/github/tvbox/osc/ui/activity/FastSearchActivity.java` | 聚搜页 + 结果回传（已改） |
+| `app/src/main/java/com/github/tvbox/osc/ui/activity/SearchActivity.java` | 旧搜索页（保留） |
+| `app/src/main/java/com/github/tvbox/osc/ui/activity/DetailActivity.java` | 详情页（线路列表、选集、自动换源的主要落点） |
+| `app/src/main/java/com/github/tvbox/osc/ui/activity/PlayActivity.java` | 独立播放页（`autoRetry()`、`play()`、`initParse`、`doParse`） |
+| `app/src/main/java/com/github/tvbox/osc/ui/fragment/PlayFragment.java` | 详情页内嵌预览播放（同上） |
+| `app/src/main/java/com/github/tvbox/osc/api/ApiConfig.java` | 源/解析/直播配置，`parseBeanList`、`superParse` |
+| `app/src/main/java/com/github/tvbox/osc/util/HawkConfig.java` | 配置 key 定义（已加 `SEARCH_THREADS`、`AUTO_CHANGE_SOURCE`） |
+| `app/src/main/java/com/github/tvbox/osc/receiver/DetailReceiver.java` | 打开详情广播（已有） |
+| `app/src/main/java/com/github/tvbox/osc/bean/Movie.java` | 搜索结果 `Movie.Video` 模型 |
+| `.github/workflows/build.yml` | GitHub Actions 构建 |
