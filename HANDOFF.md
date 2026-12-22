@@ -10,18 +10,20 @@
 
 - 仓库：`https://github.com/zjh12120/TVBox`（public，main）
 - 基线：`takagen99/Box` 源码（已重置 git 历史，首个 commit `964db93` 为上游基线）
-- 当前最新 commit：`545f709`（语音接口改造，见第 3 节）
+- 当前最新 commit：`f243157`（含 CI 修复，见下方）
 - 包名：`com.github.tvbox.osc.tk`（generic flavor；与盒子上的影视仓 `com.huawei.himovceie` 可共存，互不影响）
 - 构建产物：`app/build/outputs/apk/armeabiGenericNormal/debug/TVBox_debug-armeabi-generic-java.apk`（约 36MB，debug 签名，可直接安装）
 
-### GitHub Actions
+### GitHub Actions（已验证通过，2026-12-22）
 
 `.github/workflows/build.yml`：
 
 - push 到 `main` 或手动 `workflow_dispatch` 触发
-- `ubuntu-latest` + Temurin JDK 17 + Android SDK 34（`platforms;android-34`、`build-tools;34.0.0`）
-- 执行 `./gradlew --no-daemon app:assembleArmeabiGenericNormalDebug`
-- 上传 artifact：`TVBox-debug-armeabi`
+- `ubuntu-latest` + Temurin JDK 17 + **直接使用 runner 预装的 Android SDK**（`/usr/local/lib/android/sdk`，不要用 `android-actions/setup-android@v3`：runner 镜像里的 cmdline-tools 16.0 已无 `tools` 包，该 action 会失败）；脚本里动态查找 `sdkmanager`，并写入 `ANDROID_HOME`/`ANDROID_SDK_ROOT`
+- 安装 `platforms;android-34`、`build-tools;34.0.0`、`build-tools;30.0.3`（`pyramid` 模块声明了 30.0.3）、`platform-tools`
+- 构建前生成 `local.properties`（`sdk.dir=$ANDROID_HOME`），否则 `:pyramid` 配置阶段报 `local.properties (No such file or directory)`
+- 执行 `./gradlew --no-daemon app:assembleArmeabiGenericNormalDebug`（约 4 分钟）
+- 上传 artifact：`TVBox-debug-armeabi`（zip 约 34MB，解压后即 APK）
 - CI 里会把 `gradle/wrapper/gradle-wrapper.properties` 临时改成官方 `services.gradle.org`；本地文件里是腾讯镜像（国内本地构建用）
 
 ### 本地构建（Windows 已验证）
