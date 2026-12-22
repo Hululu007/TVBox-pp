@@ -43,6 +43,7 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.greenrobot.eventbus.EventBus;
 import org.json.JSONObject;
 
+import java.io.File;
 import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -119,6 +120,66 @@ public class SourceViewModel extends ViewModel {
             return size() > 5;
         }
     };
+    /** 首页分类/推荐数据的磁盘缓存：冷启动时内存缓存丢失，先从磁盘恢复出画面，再后台比对云端 */
+    private static final String SORT_CACHE_DIR = "sort_cache";
+    private static final Gson SORT_GSON = new Gson();
+
+    private static File sortCacheFile(String sourceKey) {
+        String apiUrl = String.valueOf(Hawk.get(HawkConfig.API_URL, ""));
+        return new File(App.getInstance().getFilesDir() + "/" + SORT_CACHE_DIR + "/"
+                + MD5.string2MD5(apiUrl + "|" + sourceKey) + ".json");
+    }
+
+    private static String sortCacheJson(AbsSortXml xml) {
+        if (xml == null) return "";
+        try { return SORT_GSON.toJson(xml); } catch (Throwable th) { return ""; }
+    }
+
+    private static String readSortDiskCache(String sourceKey) {
+        try {
+            File f = sortCacheFile(sourceKey);
+            if (!f.exists()) return "";
+            byte[] bytes = FileUtils.readSimple(f);
+            return bytes == null || bytes.length == 0 ? "" : new String(bytes, "UTF-8");
+        } catch (Throwable th) { return ""; }
+    }
+
+    private static void saveSortDiskCache(String sourceKey, String json) {
+        try {
+            File f = sortCacheFile(sourceKey);
+            File dir = f.getParentFile();
+            if (dir != null && !dir.exists()) dir.mkdirs();
+            FileUtils.writeSimple(json.getBytes("UTF-8"), f);
+        } catch (Throwable th) { th.printStackTrace(); }
+    }
+
+    /** 仅清内存缓存，用于云端配置变化后强制重新拉取分类 */
+    public void clearSortMemoryCache() {
+        sortCache.clear();
+    }
+
+    /** 配置或 spider 变化时清空磁盘首页缓存 */
+    public static void clearSortDiskCache() {
+        try {
+            File dir = new File(App.getInstance().getFilesDir() + "/" + SORT_CACHE_DIR);
+            File[] files = dir.listFiles();
+            if (files != null) for (File f : files) f.delete();
+        } catch (Throwable th) { th.printStackTrace(); }
+    }
+
+    /** 仅在内容确实变化时写盘并通知界面，避免后台刷新导致重复重建首页 */
+    private void commitSort(String sourceKey, AbsSortXml xml, String oldJson) {
+        if (xml == null) return;
+        String json = sortCacheJson(xml);
+        if (json.isEmpty()) return;
+        sortCache.put(sourceKey, xml);
+        saveSortDiskCache(sourceKey, json);
+        if (!json.equals(oldJson)) {
+            LOG.i("echo--getSort-updated--" + sourceKey);
+            sortResult.postValue(xml);
+        }
+    }
+
     // homeContent
     public void getSort(final String sourceKey) {
         LOG.i("echo--getSort-start");
@@ -127,18 +188,36 @@ public class SourceViewModel extends ViewModel {
             return;
         }
 
-        // 优先检查缓存
         AbsSortXml cached = sortCache.get(sourceKey);
-        if (cached != null) {
-            LOG.i("echo--getSort-cached--"+sourceKey);
-            int homeRec = Hawk.get(HawkConfig.HOME_REC, 0);
-            boolean shouldUseCache = (homeRec != 1) || (cached.videoList != null && !cached.videoList.isEmpty());
-            if (shouldUseCache) {
-                sortResult.postValue(cached);
-                return;
+        String oldJson = "";
+        boolean diskHit = false;
+        if (cached == null) {
+            oldJson = readSortDiskCache(sourceKey);
+            if (!oldJson.isEmpty()) {
+                try {
+                    cached = SORT_GSON.fromJson(oldJson, AbsSortXml.class);
+                    if (cached != null) {
+                        sortCache.put(sourceKey, cached);
+                        diskHit = true;
+                        LOG.i("echo--getSort-disk-cache--" + sourceKey);
+                    }
+                } catch (Throwable th) { oldJson = ""; cached = null; }
             }
         }
+        int homeRec = Hawk.get(HawkConfig.HOME_REC, 0);
+        boolean shouldUseCache = (homeRec != 1) || (cached != null && cached.videoList != null && !cached.videoList.isEmpty());
+        if (cached != null && shouldUseCache) {
+            sortResult.postValue(cached);
+            if (!diskHit) return;   // 内存缓存命中，保持原有行为
+        }
+        // 无缓存或仅命中磁盘缓存：后台联网刷新，有差异才回写并更新界面
+        fetchSort(sourceKey, oldJson);
+    }
 
+    private void fetchSort(final String sourceKey, final String oldJson) {
+        final Runnable postFail = new Runnable() {
+            @Override public void run() { if (oldJson.isEmpty()) sortResult.postValue(null); }
+        };
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
         final int type = sourceBean.getType();
         if (type == 3) {
@@ -168,24 +247,21 @@ public class SourceViewModel extends ViewModel {
                                 AbsXml absXml = json(null, sortJson, sourceBean.getKey());
                                 if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
                                     sortXml.videoList = absXml.movie.videoList;
-                                    sortResult.postValue(sortXml);
-                                    sortCache.put(sourceKey, sortXml);
+                                    commitSort(sourceKey, sortXml, oldJson);
                                 } else {
                                     getHomeRecList(sourceBean, null, new HomeRecCallback() {
                                         @Override
                                         public void done(List<Movie.Video> videos) {
                                             sortXml.videoList = videos;
-                                            sortResult.postValue(sortXml);
-                                            sortCache.put(sourceKey, sortXml);
+                                            commitSort(sourceKey, sortXml, oldJson);
                                         }
                                     });
                                 }
                             } else {
-                                sortResult.postValue(sortXml);
-                                sortCache.put(sourceKey, sortXml);
+                                commitSort(sourceKey, sortXml, oldJson);
                             }
                         } else {
-                            sortResult.postValue(null);
+                            postFail.run();
                         }
                         try {
                             executor.shutdown();
@@ -229,20 +305,18 @@ public class SourceViewModel extends ViewModel {
                                     @Override
                                     public void done(List<Movie.Video> videos) {
                                         finalSortXml.videoList = videos;
-                                        sortResult.postValue(finalSortXml);
-                                        sortCache.put(sourceKey, finalSortXml);
+                                        commitSort(sourceKey, finalSortXml, oldJson);
                                     }
                                 });
                             } else {
-                                sortResult.postValue(sortXml);
-                                sortCache.put(sourceKey, sortXml);
+                                commitSort(sourceKey, sortXml, oldJson);
                             }
                         }
 
                         @Override
                         public void onError(Response<String> response) {
                             super.onError(response);
-                            sortResult.postValue(null);
+                            postFail.run();
                         }
                     });
         } else if (type == 4) {
@@ -271,35 +345,32 @@ public class SourceViewModel extends ViewModel {
                                     AbsXml absXml = json(null, sortJson, sourceBean.getKey());
                                     if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
                                         sortXml.videoList = absXml.movie.videoList;
-                                        sortResult.postValue(sortXml);
-                                        sortCache.put(sourceKey, sortXml);
+                                        commitSort(sourceKey, sortXml, oldJson);
                                     } else {
                                         getHomeRecList(sourceBean, null, new HomeRecCallback() {
                                             @Override
                                             public void done(List<Movie.Video> videos) {
                                                 sortXml.videoList = videos;
-                                                sortResult.postValue(sortXml);
-                                                sortCache.put(sourceKey, sortXml);
+                                                commitSort(sourceKey, sortXml, oldJson);
                                             }
                                         });
                                     }
                                 } else {
-                                    sortResult.postValue(sortXml);
-                                    sortCache.put(sourceKey, sortXml);
+                                    commitSort(sourceKey, sortXml, oldJson);
                                 }
                             } else {
-                                sortResult.postValue(null);
+                                postFail.run();
                             }
                         }
 
                         @Override
                         public void onError(Response<String> response) {
                             super.onError(response);
-                            sortResult.postValue(null);
+                            postFail.run();
                         }
                     });
         } else {
-            sortResult.postValue(null);
+            postFail.run();
         }
     }
 

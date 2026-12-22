@@ -208,3 +208,15 @@ $ADB -s $D shell "logcat -d -s XiriBridge:*"
 - 首页默认推荐模式对齐影视仓：`App.initParams()` 中 `HOME_REC` 默认 `0`（豆瓣热播）。老用户若已存 `home_rec=1`，可在设置中切换，或用 frida 调用 `Hawk.put("home_rec", Integer.valueOf(0))` 后重启首页。
 - Frida 动态调试环境（沙箱外系统 Python）：`C:/Users/10456/AppData/Local/Programs/Python/Python313/Scripts/frida.exe`（17.32.1，frida-tools 14.13.2）以及 `C:/Users/10456/tools/frida/venv16/`（frida 16.1.0，Java 桥接在 Android 9 32 位正常）；盒子端 `/data/local/tmp/frida-server`（16.1.0 android-arm）。代理：`http://127.0.0.1:7897`。
 - 冷启动配置加载优化：`ApiConfig.loadConfig` 在存在本地缓存时立即解析缓存并回调成功，同时后台异步拉取云端配置；归一化比对内容一致则跳过，有差异才写回缓存、重新解析并在 spider 变化时清 jar 缓存，通过 `ConfigRefreshListener` 通知 HomeActivity 无感刷新（仅 spider 变化时重载页面）。`HomeActivity` 默认 `useCache=true`，`loadJar` 缓存损坏时自动删除并重下。frida 实测：到 `getSort` 从 ~4.56s 降到 ~3.70s（配置阶段 1.88s→0.28s），后台差异更新实测可触发界面刷新且缓存回写。
+
+---
+
+## 7. 冷启动首屏提速：首页数据磁盘缓存 + 请求错峰（2026-12-22）
+
+frida 全链路打点发现：配置缓存其实 9ms 就解析完了，真正拖慢首屏的是 `SourceViewModel.sortCache` 只在内存、冷启动必丢，导致 `getSort()` 每次都要等 `Douban.homeContent(true)` 请求 `frodo.douban.com/api/v2/movie/recommend`（约 2.2s+），`showSuccess()` 与 `UserFragment` 直到 ~7.7~8.0s 才触发；此外 `jarLoader.load` 在主线程阻塞约 0.6s，配置后台拉取与本地控制服务在首屏前启动争抢带宽。
+
+- `SourceViewModel`：新增 `files/sort_cache/<MD5(apiUrl|sourceKey)>.json` 磁盘缓存（Gson 序列化 `AbsSortXml`，含分类列表与首页推荐视频）。`getSort()` 先查内存、再读磁盘，命中立即 `postValue` 出画面；随后后台 `fetchSort()` 联网比对，仅当序列化结果变化时才 `commitSort()` 写盘并通知界面，避免二次重建闪烁；网络失败且已有旧缓存时保留首屏不清空。配置/spider 变化时 `clearSortDiskCache()` 清盘，配置内容变化时 `clearSortMemoryCache()` 强制重拉。
+- `ApiConfig.loadJar`：缓存 jar 的 dex 加载移到后台单线程 `jarLoadExecutor`，完成后回主线程回调；损坏缓存自动删除重下。
+- `ApiConfig.refreshConfigInBackground`：云端配置比对延后 2.5s 发起，与首屏 spider 请求错峰；`HomeActivity` 本地控制服务（`ControlManager.startServer` / `App.startWebserver`）延后 1.5s 启动；`initViewPager()` 每次重建前清空 `fragments`。
+- frida 实测（连续两次冷启动）：首次无磁盘缓存时 `showSuccess` 7.97s 并生成 18.7KB sort 缓存；第二次命中磁盘缓存后 `showSuccess` **3.40s**（提升约 4.6s）、`UserFragment.initHomeHotVod` 3.88s，后台 `getSort` 比对与配置比对均无变化、未触发界面二次刷新。剩余约 1.8~2.0s 为应用自身进程/Activity 启动，`frodo.douban.com`、`pc-api.uc.cn`、`drive-pc.quark.cn` 等请求全部在首屏之后后台进行。
+

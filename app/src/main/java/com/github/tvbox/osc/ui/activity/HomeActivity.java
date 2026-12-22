@@ -135,8 +135,11 @@ public class HomeActivity extends BaseActivity {
         res = getResources();
 
         EventBus.getDefault().register(this);
-        ControlManager.get().startServer();
-        App.startWebserver();
+        // 本地控制服务延后到首屏出画面后启动，避免冷启动阶段产生多余请求
+        mHandler.postDelayed(() -> {
+            ControlManager.get().startServer();
+            App.startWebserver();
+        }, 1500);
         initView();
         initViewModel();
         // 冷启动优先用本地缓存出画面，云端配置比对在 ApiConfig 后台异步进行
@@ -502,6 +505,7 @@ public class HomeActivity extends BaseActivity {
     }
 
     private void initViewPager(AbsSortXml absXml) {
+        fragments.clear();
         if (sortAdapter.getData().size() > 0) {
             for (MovieSort.SortData data : sortAdapter.getData()) {
                 if (data.id.equals("my0")) {
@@ -599,9 +603,11 @@ public class HomeActivity extends BaseActivity {
         ApiConfig.setConfigRefreshListener(spiderChanged -> mHandler.post(() -> {
             if (isFinishing() || isDestroyed()) return;
             if (spiderChanged) {
+                SourceViewModel.clearSortDiskCache();
                 Toast.makeText(HomeActivity.this, "配置已更新，正在重新加载", Toast.LENGTH_SHORT).show();
                 reloadHome();
             } else {
+                sourceViewModel.clearSortMemoryCache();
                 dataInitOk = true;
                 jarInitOk = true;
                 initData();

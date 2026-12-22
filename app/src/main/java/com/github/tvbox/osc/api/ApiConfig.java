@@ -211,13 +211,19 @@ public class ApiConfig {
         if (configRefreshing || now - lastConfigRefresh < CONFIG_REFRESH_INTERVAL) return;
         configRefreshing = true;
         lastConfigRefresh = now;
-        try {
-            String[] urls = resolveConfigUrl(apiUrl);
-            fetchConfig(apiUrl, urls[0], urls[1], cache, null, true);
-        } catch (Throwable th) {
-            configRefreshing = false;
-            th.printStackTrace();
-        }
+        // 错峰：等首页从缓存出画面后再拉云端配置，避免与 spider 请求争抢带宽
+        App.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String[] urls = resolveConfigUrl(apiUrl);
+                    fetchConfig(apiUrl, urls[0], urls[1], cache, null, true);
+                } catch (Throwable th) {
+                    configRefreshing = false;
+                    th.printStackTrace();
+                }
+            }
+        }, 2500);
     }
 
     private void fetchConfig(final String apiUrl, String configUrl, final String configKey,
@@ -323,6 +329,9 @@ public class ApiConfig {
         fetchConfig(apiUrl, urls[0], urls[1], cache, callback, false);
     }
 
+    private static final java.util.concurrent.ExecutorService jarLoadExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
     public void loadJar(boolean useCache, String spider, LoadConfigCallback callback) {
         String[] urls = spider.split(";md5;");
         String jarUrl = urls[0];
@@ -330,12 +339,31 @@ public class ApiConfig {
         File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/csp/"+MD5.string2MD5(jarUrl)+".jar");
         if (!md5.isEmpty() || useCache) {
             if (cache.exists() && (useCache || MD5.getFileMd5(cache).equalsIgnoreCase(md5))) {
-                if (jarLoader.load(cache.getAbsolutePath())) {
-                    callback.success();
-                    return;
-                }
-                LOG.e("从缓存加载jar失败，删除损坏缓存后重新下载");
-                cache.delete();
+                final File jarCache = cache;
+                // 缓存 jar 的 dex 加载移到后台线程，避免冷启动主线程阻塞约 0.6s
+                jarLoadExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        boolean loaded = false;
+                        try {
+                            loaded = jarLoader.load(jarCache.getAbsolutePath());
+                        } catch (Throwable th) {
+                            th.printStackTrace();
+                        }
+                        if (loaded) {
+                            App.post(new Runnable() {
+                                @Override public void run() { callback.success(); }
+                            });
+                        } else {
+                            LOG.e("从缓存加载jar失败，删除损坏缓存后重新下载");
+                            jarCache.delete();
+                            App.post(new Runnable() {
+                                @Override public void run() { loadJar(false, spider, callback); }
+                            });
+                        }
+                    }
+                });
+                return;
             }
         }else {
             if (Boolean.parseBoolean(jarCache) && cache.exists() && !FileUtils.isWeekAgo(cache)) {
