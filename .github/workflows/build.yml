@@ -28,6 +28,7 @@ jobs:
       - name: Build debug APK (armeabi-v7a, normal flavor)
         run: |
           chmod +x gradlew
+          sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-7.5-bin.zip|' gradle/wrapper/gradle-wrapper.properties
           ./gradlew --no-daemon app:assembleArmeabiGenericNormalDebug
 
       - name: Upload APK

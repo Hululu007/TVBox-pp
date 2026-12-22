@@ -1,6 +1,7 @@
 package com.github.tvbox.osc.ui.activity;
 
 import android.content.Intent;
+import android.util.Log;
 import android.os.Bundle;
 import android.view.View;
 import android.view.animation.BounceInterpolator;// 添加选中放大效果
@@ -26,6 +27,8 @@ import com.github.tvbox.osc.ui.adapter.FastListAdapter;
 import com.github.tvbox.osc.ui.adapter.FastSearchAdapter;
 import com.github.tvbox.osc.ui.adapter.SearchWordAdapter;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
+import com.github.tvbox.osc.util.HawkConfig;
+import com.orhanobut.hawk.Hawk;
 import com.github.tvbox.osc.util.SearchHelper;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.google.gson.Gson;
@@ -44,7 +47,11 @@ import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStreamWriter;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -406,7 +413,14 @@ public class FastSearchActivity extends BaseActivity {
             searchAdapterFilter.setNewData(new ArrayList<>());
             allRunCount.set(0);
         }
-        searchExecutorService = Executors.newFixedThreadPool(5);
+        int searchThreads = 5;
+        try {
+            searchThreads = Hawk.get(HawkConfig.SEARCH_THREADS, 5);
+        } catch (Throwable ignored) {
+        }
+        if (searchThreads < 1) searchThreads = 1;
+        if (searchThreads > 16) searchThreads = 16;
+        searchExecutorService = Executors.newFixedThreadPool(searchThreads);
         List<SourceBean> searchRequestList = new ArrayList<>();
         searchRequestList.addAll(ApiConfig.get().getSourceBeanList());
         SourceBean home = ApiConfig.get().getHomeSourceBean();
@@ -501,6 +515,62 @@ public class FastSearchActivity extends BaseActivity {
                 showEmpty();
             }
             cancel();
+            broadcastSearchResult();
+        }
+    }
+
+    /**
+     * Exposes the aggregated search result to external voice assistants
+     * (Xiajie bridge). Writes a JSON file readable by root/adb and sends a
+     * broadcast with the summary, so the assistant can let an LLM pick the
+     * best match without scraping the UI tree.
+     */
+    private void broadcastSearchResult() {
+        try {
+            List<Movie.Video> list = searchAdapter.getData();
+            JsonArray arr = new JsonArray();
+            for (Movie.Video v : list) {
+                if (v == null) continue;
+                JsonObject o = new JsonObject();
+                o.addProperty("sourceKey", v.sourceKey == null ? "" : v.sourceKey);
+                String sourceName = "";
+                try {
+                    SourceBean sb = ApiConfig.get().getSource(v.sourceKey);
+                    if (sb != null && sb.getName() != null) sourceName = sb.getName();
+                } catch (Throwable ignored) {
+                }
+                o.addProperty("sourceName", sourceName);
+                o.addProperty("id", v.id == null ? "" : v.id);
+                o.addProperty("name", v.name == null ? "" : v.name);
+                o.addProperty("year", v.year);
+                o.addProperty("note", v.note == null ? "" : v.note);
+                o.addProperty("type", v.type == null ? "" : v.type);
+                o.addProperty("pic", v.pic == null ? "" : v.pic);
+                arr.add(o);
+            }
+            String json = arr.toString();
+            File dir = getExternalFilesDir(null);
+            if (dir == null) dir = getFilesDir();
+            if (!dir.exists()) dir.mkdirs();
+            File out = new File(dir, "xiri_search.json");
+            File tmp = new File(dir, "xiri_search.json.tmp");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            OutputStreamWriter w = new OutputStreamWriter(fos, StandardCharsets.UTF_8);
+            w.write(json);
+            w.flush();
+            w.close();
+            fos.close();
+            if (out.exists()) out.delete();
+            tmp.renameTo(out);
+            Intent i = new Intent("com.github.tvbox.osc.action.SEARCH_RESULT");
+            i.putExtra("title", searchTitle);
+            i.putExtra("count", list.size());
+            i.putExtra("path", out.getAbsolutePath());
+            if (json.length() <= 200000) i.putExtra("json", json);
+            sendBroadcast(i);
+            Log.i("XiriBridge", "search result broadcast count=" + list.size() + " path=" + out.getAbsolutePath());
+        } catch (Throwable t) {
+            Log.w("XiriBridge", "broadcastSearchResult fail", t);
         }
     }
 

@@ -110,6 +110,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.content.movie.search.Action" />
+                <action android:name="com.github.tvbox.osc.action.SEARCH" />
             </intent-filter>
         </receiver>
         <receiver android:name=".receiver.DetailReceiver"
