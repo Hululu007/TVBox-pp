@@ -64,6 +64,8 @@ public class Movie implements Serializable {
         public String sourceKey;
         @XStreamAlias("tag")
         public String tag;
+        /** runtime-only probe state for search pre-check: 0 unknown,1 loading,2 ok,3 fail */
+        public transient int probeState = 0;
 
         @XStreamAlias("dl")
         public static class UrlBean implements Serializable {

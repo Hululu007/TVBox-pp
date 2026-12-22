@@ -264,3 +264,22 @@ frida 全链路打点发现：配置缓存其实 9ms 就解析完了，真正拖
 - **直播界面卡死根因与修复**：① EPG 服务（`epg.51zmt.top:8000`）不可用时，`getEpg` 的 `onFailure` 调 `showBottomEpg()`，而 `hsEpg` 未写入导致再次 `getEpg()`，形成主线程无限请求循环（实测累计 3118 次请求、CPU 133%）。在 `LivePlayActivity` 增加 `hsEpgLoading` 请求中集合与 `hsEpgFailTime` 失败退避（5 分钟，按完整 epgUrl 计），并保护 `getSelectedIndex() < 0` 的越界。② 播放失败 `STATE_ERROR` 原本用 `mHandler.post(mConnectTimeoutChangeSourceRun)` 以 0ms 延时立即换源/换台，源全不可用时形成高频紧密循环；改为按 `LIVE_CONNECT_TIMEOUT` 降速（`max(3s, timeout*2.5s)`，默认 5s）**持续重试、不熔断、不弹提示**（用户要求「一直失败就行，不要循环那么快」）。
 - **顺带修复**：UI 移植时覆盖的 `item_grid.xml` 缺少 Box `HistoryAdapter` 依赖的 `delFrameLayout`，导致点「历史」崩溃；已补回默认 `gone` 的删除层。
 
+## 12. 播放白圈修复 + 线路成功率排序 + 搜索片源预探测（2026-12-22）
+
+> 本地构建注意：本工作区路径含中文，Gradle 需加 `-Pandroid.overridePathCheck=true`（否则 AGP 报 `Your project path contains non-ASCII characters`）。
+
+- **播放界面白色圆圈修复**：根因是某些 spider jar 在运行时向 `activity_play` 根 `FrameLayout` 注入了 `ImageView`（tag `aw_danmu_search_button`，30×30 位图被 `imageMatrix` 放大约 36 倍成白色大圆环，全屏且可点击）。新增 `util/PlayOverlayGuard.java`：在 `PlayFragment.initView` / `PlayActivity.initView` 对播放根布局安装清理器，对 tag 以 `aw_danmu` 开头的视图或「无 id、全屏 MATCH_PARENT、小位图 BitmapDrawable 的 ImageView」立即 `GONE` 并取消点击/焦点，清除 tag 防止重复处理；同时监听子 View 添加（`OnHierarchyChangeListener`）并在 400ms/1.5s/4s 后补扫，覆盖延迟注入。实测盒子预览播放与全屏 `PlayActivity` 均无圆环，logcat 标记 `XiriBridge: overlay guard hid injected view ...`。
+- **线路播放成功率统计 + 搜索按成功率排序**：
+  - `util/PlayStatsManager.java`：Hawk key `play_stats_v1`，记录 `src:<sourceKey>`（站点/片源级，用于排序）与 `line:<sourceKey>|<playFlag>`（具体线路级）的成功/失败次数；成功率用平滑公式 `(s+1)/(s+f+2)`（未测过 = 0.5 中性，避免 1 次成功就压过大量稳定源）。`sortVideos(list)` 按成功率降序稳定排序（同分按总次数、再按原顺序）。
+  - `util/PlayStatsTracker.java` + `PlayFragment` / `PlayActivity`：`play()` 开头 `begin(sourceKey, playFlag)`；`mVideoView.addOnStateChangeListener` 中 `STATE_PLAYING` 记成功、`STATE_ERROR` 记失败；`errorWithRetry()` 开头记失败（解析/嗅探/获取播放信息错误），同一次尝试同类结果只记一次。
+  - `FastSearchActivity` / `SearchActivity`：搜索全部完成（`count<=0`）时调用 `sortBySuccessRate()` 重排主列表/过滤列表后刷新；`xiri_search.json` 广播也按排序后顺序输出（`SearchResultStore` 同样有序，自动换源选站点也会优先高成功率站点）。
+- **搜索候选片源预探测 + 图片右上角状态点（灰=探测中，绿=可加载，红=失败）**：
+  - `bean/Movie.java`：新增运行时字段 `transient int probeState`（0 未知隐藏 / 1 探测中灰 / 2 成功绿 / 3 失败红），`transient` 不被 Gson/XStream 序列化。
+  - `util/SourceProbeManager.java`：不实际播放、不下载媒体体的轻量探测。
+    - 取链：搜索结果的 `urlBean.infoList` 若已有播放链接则直接用每线路第一集 URL；本站多数 spider 搜索不返回 `vod_play_url`，则对**屏幕上停留的可见卡片**懒触发一次详情解析：`detailContent`（type 3，6s 超时）/ `ac=detail&ids=`（type 0/1/4）→ 解析 JSON/XML 得到线路与首集 URL；type 3 再调用该 spider 的 `playerContent(flag, url, vipFlags)` 拿最终媒体 URL（支持 header），type 4 调 `play=url&flag=` 接口，跳过 `parse/jx` 网页解析类无法直判的线路。结果按 `sourceKey|id` 缓存 10 分钟（0/2/3 都缓存，避免重复打 spider）。
+    - 轻量校验：先 `HEAD` 看状态码 + `Content-Type` + `Content-Length`；若 2xx 且是 video/audio/mpegurl 等直接通过；若被拒（403/405/5xx）或类型可疑/`text/html` 则退回 `GET Range: bytes=0-2047` 嗅探首字节（`#EXTM3U`、MP4 `ftyp`、FLV、MKV/WebM、TS 同步字节 0x47、AVI、RM），并拒绝 HTML/JSON/图片/纯文本。多个线路任一成功即绿，全部失败红，无法探测（磁石/网盘/parse 页/无链接）保持隐藏。
+    - 性能控制：3 线程并发、connect/read 3s + call 5s 超时、每次搜索最多 400 次探测、新搜索 `cancelAll()` 取消旧请求、断连/超时快速失败。`ProbeDotHelper.bindAndProbe` 对需要详情解析的卡片延迟 350ms 且要求仍附着窗口才探测，快速滚动不会刷请求。
+  - `res/layout/item_search.xml`：内层海报 `FrameLayout` 右上角新增 `View id=vProbeDot`（`vs_14`）；`ProbeDotHelper` 按状态画圆点（绿 `#3DD68C` / 红 `#E5484D` / 灰 `#9AA0A6` + 白描边）。
+  - `FastSearchActivity` / `SearchActivity`：注册 `SourceProbeManager.Listener`，状态变化 150ms 节流 `notifyDataSetChanged()`；`onDestroy` 解绑并取消探测。`FastSearchAdapter` / `SearchAdapter`（海报模式）在 `convert` 中绑定状态点并懒触发探测。
+  - 实测：盒子搜索「三体」后可见卡片右上角出现绿点（河豚 `cy_hetunmanju`、麦田 `MaiTian` 等）；麦田 `202115` 探测为绿且实际 `OPEN_AND_PLAY` 播放成功，部分麦田/红果候选为红或隐藏；`logcat -s XiriBridge` 可见 `probe detail <key> -> 2/3/0` 与 `play stats OK/FAIL ... siteRate=...`。
+

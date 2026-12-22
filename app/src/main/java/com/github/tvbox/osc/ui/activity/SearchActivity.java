@@ -7,6 +7,9 @@ import android.content.Intent;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -53,8 +56,10 @@ import com.github.tvbox.osc.ui.tv.widget.CustomEditText;
 import com.github.tvbox.osc.ui.tv.widget.SearchKeyboard;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
+import com.github.tvbox.osc.util.PlayStatsManager;
 import com.github.tvbox.osc.util.SearchHelper;
 import com.github.tvbox.osc.util.SettingsUtil;
+import com.github.tvbox.osc.util.SourceProbeManager;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -120,6 +125,31 @@ public class SearchActivity extends BaseActivity {
     private static ArrayList<String> hots = new ArrayList<>();
     private HashMap<String, String> mCheckSources = null;
     private SearchCheckboxDialog mSearchCheckboxDialog = null;
+
+    // ---- candidate pre-probe state dots + success-rate ranking ----
+    private final Handler probeUiHandler = new Handler(Looper.getMainLooper());
+    private boolean probeRefreshScheduled = false;
+    private boolean probeListenerBound = false;
+    private final Runnable probeRefreshRunnable = new Runnable() {
+        @Override
+        public void run() {
+            probeRefreshScheduled = false;
+            try {
+                if (searchAdapter != null && searchAdapter.getData() != null && !searchAdapter.getData().isEmpty()) {
+                    searchAdapter.notifyDataSetChanged();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    };
+    private final SourceProbeManager.Listener probeListener = new SourceProbeManager.Listener() {
+        @Override
+        public void onProbeStateChanged() {
+            if (probeRefreshScheduled) return;
+            probeRefreshScheduled = true;
+            probeUiHandler.postDelayed(probeRefreshRunnable, 150);
+        }
+    };
 
     @Override
     protected int getLayoutResID() {
@@ -193,6 +223,8 @@ public class SearchActivity extends BaseActivity {
 
     private void initView() {
         EventBus.getDefault().register(this);
+        SourceProbeManager.get().setListener(probeListener);
+        probeListenerBound = true;
         llLayout = findViewById(R.id.llLayout);
         llWord = findViewById(R.id.llWord);
         etSearch = findViewById(R.id.etSearch);
@@ -707,6 +739,7 @@ public class SearchActivity extends BaseActivity {
 
     private void search(String title) {
         cancel();
+        SourceProbeManager.get().cancelAll();
         showLoading();
         this.searchTitle = title;
         mGridView.setVisibility(View.GONE);
@@ -794,10 +827,23 @@ public class SearchActivity extends BaseActivity {
 
         int count = allRunCount.decrementAndGet();
         if (count <= 0) {
+            sortBySuccessRate();
             if (searchAdapter.getData().size() <= 0) {
                 showEmpty();
             }
             cancel();
+        }
+    }
+
+    /** Rank candidates by playback success rate (highest first); ties keep original order. */
+    private void sortBySuccessRate() {
+        try {
+            if (searchAdapter != null && searchAdapter.getData() != null && !searchAdapter.getData().isEmpty()) {
+                PlayStatsManager.sortVideos(searchAdapter.getData());
+                searchAdapter.notifyDataSetChanged();
+            }
+        } catch (Throwable t) {
+            Log.w("XiriBridge", "SearchActivity sortBySuccessRate fail", t);
         }
     }
 
@@ -817,6 +863,12 @@ public class SearchActivity extends BaseActivity {
             }
         } catch (Throwable th) {
             th.printStackTrace();
+        }
+        probeUiHandler.removeCallbacks(probeRefreshRunnable);
+        if (probeListenerBound) {
+            probeListenerBound = false;
+            SourceProbeManager.get().setListener(null);
+            SourceProbeManager.get().cancelAll();
         }
         EventBus.getDefault().unregister(this);
     }

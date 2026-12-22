@@ -1,6 +1,8 @@
 package com.github.tvbox.osc.ui.activity;
 
 import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.os.Bundle;
 import android.view.View;
@@ -29,8 +31,10 @@ import com.github.tvbox.osc.ui.adapter.SearchWordAdapter;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.orhanobut.hawk.Hawk;
+import com.github.tvbox.osc.util.PlayStatsManager;
 import com.github.tvbox.osc.util.SearchHelper;
 import com.github.tvbox.osc.util.SearchResultStore;
+import com.github.tvbox.osc.util.SourceProbeManager;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -87,6 +91,34 @@ public class FastSearchActivity extends BaseActivity {
     private final List<String> quickSearchWord = new ArrayList<>();
     private HashMap<String, String> mCheckSources = null;
 
+    // ---- candidate pre-probe state dots (gray loading / green ok / red fail) ----
+    private final Handler probeUiHandler = new Handler(Looper.getMainLooper());
+    private boolean probeRefreshScheduled = false;
+    private boolean probeListenerBound = false;
+    private final Runnable probeRefreshRunnable = new Runnable() {
+        @Override
+        public void run() {
+            probeRefreshScheduled = false;
+            try {
+                if (searchAdapter != null && searchAdapter.getData() != null && !searchAdapter.getData().isEmpty()) {
+                    searchAdapter.notifyDataSetChanged();
+                }
+                if (searchAdapterFilter != null && searchAdapterFilter.getData() != null && !searchAdapterFilter.getData().isEmpty()) {
+                    searchAdapterFilter.notifyDataSetChanged();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    };
+    private final SourceProbeManager.Listener probeListener = new SourceProbeManager.Listener() {
+        @Override
+        public void onProbeStateChanged() {
+            if (probeRefreshScheduled) return;
+            probeRefreshScheduled = true;
+            probeUiHandler.postDelayed(probeRefreshRunnable, 150);
+        }
+    };
+
     private final View.OnFocusChangeListener focusChangeListener = new View.OnFocusChangeListener() {
         @Override
         public void onFocusChange(View itemView, boolean hasFocus) {
@@ -138,6 +170,8 @@ public class FastSearchActivity extends BaseActivity {
 
     private void initView() {
         EventBus.getDefault().register(this);
+        SourceProbeManager.get().setListener(probeListener);
+        probeListenerBound = true;
         llLayout = findViewById(R.id.llLayout);
         mSearchTitle = findViewById(R.id.mSearchTitle);
         mGridView = findViewById(R.id.mGridView);
@@ -379,6 +413,7 @@ public class FastSearchActivity extends BaseActivity {
 
     private void search(String title) {
         cancel();
+        SourceProbeManager.get().cancelAll();
         showLoading();
         this.searchTitle = title;
         fenci();
@@ -512,11 +547,38 @@ public class FastSearchActivity extends BaseActivity {
 
         int count = allRunCount.decrementAndGet();
         if (count <= 0) {
+            sortBySuccessRate();
             if (searchAdapter.getData().size() <= 0) {
                 showEmpty();
             }
             cancel();
             broadcastSearchResult();
+        }
+    }
+
+    /** Rank candidates by playback success rate (highest first); ties keep original order. */
+    private void sortBySuccessRate() {
+        try {
+            boolean hasData = searchAdapter != null && searchAdapter.getData() != null && !searchAdapter.getData().isEmpty();
+            if (hasData) {
+                PlayStatsManager.sortVideos(searchAdapter.getData());
+            }
+            if (resultVods != null) {
+                for (ArrayList<Movie.Video> list : resultVods.values()) {
+                    PlayStatsManager.sortVideos(list);
+                }
+            }
+            if (hasData) {
+                searchAdapter.notifyDataSetChanged();
+            }
+            if (isFilterMode && searchAdapterFilter != null && searchAdapterFilter.getData() != null
+                    && !searchAdapterFilter.getData().isEmpty()) {
+                PlayStatsManager.sortVideos(searchAdapterFilter.getData());
+                searchAdapterFilter.notifyDataSetChanged();
+            }
+            Log.i("XiriBridge", "search sorted by play success rate, size=" + (hasData ? searchAdapter.getData().size() : 0));
+        } catch (Throwable t) {
+            Log.w("XiriBridge", "sortBySuccessRate fail", t);
         }
     }
 
@@ -593,6 +655,12 @@ public class FastSearchActivity extends BaseActivity {
             }
         } catch (Throwable th) {
             th.printStackTrace();
+        }
+        probeUiHandler.removeCallbacks(probeRefreshRunnable);
+        if (probeListenerBound) {
+            probeListenerBound = false;
+            SourceProbeManager.get().setListener(null);
+            SourceProbeManager.get().cancelAll();
         }
         EventBus.getDefault().unregister(this);
     }

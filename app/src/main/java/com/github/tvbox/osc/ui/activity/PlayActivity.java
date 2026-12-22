@@ -90,6 +90,8 @@ import com.github.tvbox.osc.util.HawkUtils;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.M3U8;
 import com.github.tvbox.osc.util.MD5;
+import com.github.tvbox.osc.util.PlayOverlayGuard;
+import com.github.tvbox.osc.util.PlayStatsTracker;
 import com.github.tvbox.osc.util.PlayerHelper;
 import com.github.tvbox.osc.util.parser.SuperParse;
 import com.github.tvbox.osc.util.StringUtils;
@@ -146,6 +148,7 @@ import me.jessyan.autosize.AutoSize;
 import tv.danmaku.ijk.media.player.IMediaPlayer;
 import tv.danmaku.ijk.media.player.IjkTimedText;
 import xyz.doikki.videoplayer.player.AbstractPlayer;
+import xyz.doikki.videoplayer.player.BaseVideoView;
 import xyz.doikki.videoplayer.player.ProgressManager;
 
 public class PlayActivity extends BaseActivity {
@@ -168,6 +171,8 @@ public class PlayActivity extends BaseActivity {
     private ParseBean acmCurrentParse = null;
     private boolean acmBypassCache = false;
     private boolean acmFromCache = false;
+    // ---- per-line playback success / failure stats ----
+    private final PlayStatsTracker statsTracker = new PlayStatsTracker();
 
     private BroadcastReceiver pipActionReceiver;
     public static final String BROADCAST_ACTION = "VOD_CONTROL";
@@ -382,6 +387,23 @@ public class PlayActivity extends BaseActivity {
         });
         mVideoView.setVideoController(mController);
         mVideoView.setmHandler(mHandler);
+        // hide spider-injected overlays (e.g. mis-scaled "aw_danmu_search_button" bitmap ring)
+        View content = findViewById(android.R.id.content);
+        if (content instanceof ViewGroup) {
+            ViewGroup cg = (ViewGroup) content;
+            View playRoot = cg.getChildCount() > 0 ? cg.getChildAt(0) : cg;
+            PlayOverlayGuard.install(playRoot);
+        }
+        mVideoView.addOnStateChangeListener(new BaseVideoView.SimpleOnStateChangeListener() {
+            @Override
+            public void onPlayStateChanged(int playState) {
+                if (playState == BaseVideoView.STATE_PLAYING) {
+                    statsTracker.onPlaying();
+                } else if (playState == BaseVideoView.STATE_ERROR) {
+                    statsTracker.onError("player error");
+                }
+            }
+        });
     }
 
     //设置字幕
@@ -762,6 +784,7 @@ public class PlayActivity extends BaseActivity {
     }
 
     void errorWithRetry(String err, boolean finish) {
+        statsTracker.onError(err);
         if (autoChange(err)) {
             return;
         }
@@ -1529,6 +1552,7 @@ public class PlayActivity extends BaseActivity {
         progressKey = mVodInfo.sourceKey + mVodInfo.id + mVodInfo.playFlag + mVodInfo.getplayIndex();
         acmSessionKey = acm.sessionKey(sourceKey, mVodInfo.id, mVodInfo.playFlag, mVodInfo.getplayIndex());
         acm.beginTitle(sourceKey, mVodInfo.id, mVodInfo.name);
+        statsTracker.begin(sourceKey != null ? sourceKey : mVodInfo.sourceKey, mVodInfo.playFlag);
         acmCurrentParse = null;
         acmFromCache = false;
         boolean bypassCache = acmBypassCache;

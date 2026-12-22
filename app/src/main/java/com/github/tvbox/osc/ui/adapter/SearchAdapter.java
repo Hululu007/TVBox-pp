@@ -10,6 +10,7 @@ import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.ImgUtil;
+import com.github.tvbox.osc.util.ProbeDotHelper;
 import com.orhanobut.hawk.Hawk;
 
 import java.util.ArrayList;
@@ -38,6 +39,7 @@ public class SearchAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHolder>
             } else {
                 ivThumb.setImageResource(R.drawable.img_loading_placeholder);
             }
+            ProbeDotHelper.bindAndProbe(helper.getView(R.id.vProbeDot), item);
         }
     }
 }

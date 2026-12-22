@@ -10,6 +10,7 @@ import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.ImgUtil;
+import com.github.tvbox.osc.util.ProbeDotHelper;
 
 import java.util.ArrayList;
 
@@ -37,5 +38,8 @@ public class FastSearchAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHol
         } else {
             ivThumb.setImageResource(R.drawable.img_loading_placeholder);
         }
+        // top-right probe state dot: green = loadable, red = failed, gray = probing;
+        // probing starts lazily once the card stays visible
+        ProbeDotHelper.bindAndProbe(helper.getView(R.id.vProbeDot), item);
     }
 }
