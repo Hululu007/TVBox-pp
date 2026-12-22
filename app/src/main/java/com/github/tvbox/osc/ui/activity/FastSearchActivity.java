@@ -32,6 +32,7 @@ import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.orhanobut.hawk.Hawk;
 import com.github.tvbox.osc.util.PlayStatsManager;
+import com.github.tvbox.osc.util.ProbeDotHelper;
 import com.github.tvbox.osc.util.SearchHelper;
 import com.github.tvbox.osc.util.SearchResultStore;
 import com.github.tvbox.osc.util.SourceProbeManager;
@@ -92,30 +93,21 @@ public class FastSearchActivity extends BaseActivity {
     private HashMap<String, String> mCheckSources = null;
 
     // ---- candidate pre-probe state dots (gray loading / green ok / red fail) ----
-    private final Handler probeUiHandler = new Handler(Looper.getMainLooper());
-    private boolean probeRefreshScheduled = false;
+    // State updates are pushed straight to the few visible dots; the adapter is
+    // never rebound while probing, so cards do not flicker.
     private boolean probeListenerBound = false;
-    private final Runnable probeRefreshRunnable = new Runnable() {
+    private final SourceProbeManager.Listener probeListener = new SourceProbeManager.Listener() {
         @Override
-        public void run() {
-            probeRefreshScheduled = false;
+        public void onProbeStatesChanged(List<Movie.Video> changed) {
             try {
-                if (searchAdapter != null && searchAdapter.getData() != null && !searchAdapter.getData().isEmpty()) {
-                    searchAdapter.notifyDataSetChanged();
+                if (searchAdapter != null) {
+                    ProbeDotHelper.applyChanged(mGridView, searchAdapter.getData(), changed);
                 }
-                if (searchAdapterFilter != null && searchAdapterFilter.getData() != null && !searchAdapterFilter.getData().isEmpty()) {
-                    searchAdapterFilter.notifyDataSetChanged();
+                if (searchAdapterFilter != null) {
+                    ProbeDotHelper.applyChanged(mGridViewFilter, searchAdapterFilter.getData(), changed);
                 }
             } catch (Throwable ignored) {
             }
-        }
-    };
-    private final SourceProbeManager.Listener probeListener = new SourceProbeManager.Listener() {
-        @Override
-        public void onProbeStateChanged() {
-            if (probeRefreshScheduled) return;
-            probeRefreshScheduled = true;
-            probeUiHandler.postDelayed(probeRefreshRunnable, 150);
         }
     };
 
@@ -414,6 +406,7 @@ public class FastSearchActivity extends BaseActivity {
     private void search(String title) {
         cancel();
         SourceProbeManager.get().cancelAll();
+        SourceProbeManager.get().setPaused(true);
         showLoading();
         this.searchTitle = title;
         fenci();
@@ -553,6 +546,24 @@ public class FastSearchActivity extends BaseActivity {
             }
             cancel();
             broadcastSearchResult();
+            // search finished: release probe concurrency and probe what is on screen
+            SourceProbeManager.get().setPaused(false);
+            if (!isFilterMode) {
+                ProbeDotHelper.probeVisible(mGridView, searchAdapter.getData());
+            } else {
+                ProbeDotHelper.probeVisible(mGridViewFilter, searchAdapterFilter.getData());
+            }
+        }
+    }
+
+    private void probeVisibleCards() {
+        try {
+            if (isFilterMode) {
+                ProbeDotHelper.probeVisible(mGridViewFilter, searchAdapterFilter.getData());
+            } else {
+                ProbeDotHelper.probeVisible(mGridView, searchAdapter.getData());
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -656,10 +667,10 @@ public class FastSearchActivity extends BaseActivity {
         } catch (Throwable th) {
             th.printStackTrace();
         }
-        probeUiHandler.removeCallbacks(probeRefreshRunnable);
         if (probeListenerBound) {
             probeListenerBound = false;
             SourceProbeManager.get().setListener(null);
+            SourceProbeManager.get().setPaused(false);
             SourceProbeManager.get().cancelAll();
         }
         EventBus.getDefault().unregister(this);

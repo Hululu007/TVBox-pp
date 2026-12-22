@@ -9,12 +9,18 @@ package com.github.tvbox.osc.util;
 public class PlayStatsTracker {
     private String sourceKey = "";
     private String flag = "";
+    private String videoId = "";
     private boolean successRecorded = false;
     private boolean failureRecorded = false;
 
     public void begin(String sourceKey, String flag) {
+        begin(sourceKey, flag, null);
+    }
+
+    public void begin(String sourceKey, String flag, String videoId) {
         this.sourceKey = sourceKey == null ? "" : sourceKey;
         this.flag = flag == null ? "" : flag;
+        this.videoId = videoId == null ? "" : videoId;
         successRecorded = false;
         failureRecorded = false;
     }
@@ -23,6 +29,11 @@ public class PlayStatsTracker {
         if (successRecorded || sourceKey.isEmpty()) return;
         successRecorded = true;
         PlayStatsManager.recordSuccess(sourceKey, flag);
+        // a real successful playback also confirms this candidate as playable
+        try {
+            SourceProbeManager.get().markPlayed(sourceKey, videoId);
+        } catch (Throwable ignored) {
+        }
     }
 
     public void onError(String reason) {

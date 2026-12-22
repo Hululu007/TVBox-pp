@@ -1,14 +1,26 @@
 package com.github.tvbox.osc.util;
 
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.view.View;
+
+import androidx.recyclerview.widget.RecyclerView;
 
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.bean.Movie;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
+
 /**
  * Binds the probe state dot at the top-right corner of the poster and lazily
  * triggers the probe for cards that actually stay visible on screen.
+ *
+ * State updates never rebind the adapter / notifyDataSetChanged: the activity
+ * passes the changed Video list and only the dots of views currently attached
+ * to the RecyclerView are recolored in place (background drawable is reused).
  */
 public final class ProbeDotHelper {
     private static final int COLOR_OK = 0xFF3DD68C;
@@ -19,11 +31,12 @@ public final class ProbeDotHelper {
     private ProbeDotHelper() {
     }
 
+    /** Update an existing dot: reuse the GradientDrawable and only change its color. */
     public static void bind(View dot, Movie.Video item) {
         if (dot == null || item == null) return;
         int state = item.probeState;
         if (state == SourceProbeManager.STATE_UNKNOWN) {
-            dot.setVisibility(View.INVISIBLE);
+            if (dot.getVisibility() != View.INVISIBLE) dot.setVisibility(View.INVISIBLE);
             return;
         }
         int color;
@@ -34,12 +47,17 @@ public final class ProbeDotHelper {
         } else {
             color = COLOR_LOADING;
         }
-        GradientDrawable gd = new GradientDrawable();
-        gd.setShape(GradientDrawable.OVAL);
-        gd.setColor(color);
-        gd.setStroke(2, 0xCCFFFFFF);
-        dot.setBackground(gd);
-        dot.setVisibility(View.VISIBLE);
+        Drawable bg = dot.getBackground();
+        if (bg instanceof GradientDrawable) {
+            ((GradientDrawable) bg).setColor(color);
+        } else {
+            GradientDrawable gd = new GradientDrawable();
+            gd.setShape(GradientDrawable.OVAL);
+            gd.setColor(color);
+            gd.setStroke(2, 0xCCFFFFFF);
+            dot.setBackground(gd);
+        }
+        if (dot.getVisibility() != View.VISIBLE) dot.setVisibility(View.VISIBLE);
     }
 
     /**
@@ -52,11 +70,8 @@ public final class ProbeDotHelper {
         bind(dot, item);
         if (dot == null || item == null) return;
         try {
-            if (item.probeState != SourceProbeManager.STATE_UNKNOWN) {
-                SourceProbeManager.get().probe(item);
-                return;
-            }
-            if (!SourceProbeManager.pickProbeUrls(item).isEmpty()) {
+            if (item.probeState != SourceProbeManager.STATE_UNKNOWN
+                    || !SourceProbeManager.pickProbeUrls(item).isEmpty()) {
                 SourceProbeManager.get().probe(item);
                 return;
             }
@@ -75,5 +90,65 @@ public final class ProbeDotHelper {
             }, SETTLE_DELAY_MS);
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * Recolor only the dots of views currently attached to the grid whose item
+     * is in {@code changed}. O(visible children), never touches the adapter.
+     */
+    public static void applyChanged(RecyclerView rv, List<Movie.Video> data, List<Movie.Video> changed) {
+        if (rv == null || data == null || changed == null || changed.isEmpty()) return;
+        try {
+            if (rv.getVisibility() != View.VISIBLE) return;
+            int childCount = rv.getChildCount();
+            if (childCount <= 0) return;
+            Set<Movie.Video> changedSet = Collections.newSetFromMap(new IdentityHashMap<Movie.Video, Boolean>());
+            changedSet.addAll(changed);
+            for (int i = 0; i < childCount; i++) {
+                View child = rv.getChildAt(i);
+                if (child == null) continue;
+                RecyclerView.ViewHolder vh = rv.getChildViewHolder(child);
+                if (vh == null) continue;
+                int pos = vh.getAdapterPosition();
+                if (pos < 0 || pos >= data.size()) continue;
+                Movie.Video item = data.get(pos);
+                if (item == null || !changedSet.contains(item)) continue;
+                View dot = child.findViewById(R.id.vProbeDot);
+                if (dot != null) bind(dot, item);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Kick off probing for cards currently visible (called when the search has
+     * finished and probing is un-paused). Runs after the next layout pass so
+     * adapter positions are settled.
+     */
+    public static void probeVisible(final RecyclerView rv, final List<Movie.Video> data) {
+        if (rv == null || data == null || data.isEmpty()) return;
+        rv.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (rv.getVisibility() != View.VISIBLE) return;
+                    int childCount = rv.getChildCount();
+                    for (int i = 0; i < childCount; i++) {
+                        View child = rv.getChildAt(i);
+                        if (child == null) continue;
+                        RecyclerView.ViewHolder vh = rv.getChildViewHolder(child);
+                        if (vh == null) continue;
+                        int pos = vh.getAdapterPosition();
+                        if (pos < 0 || pos >= data.size()) continue;
+                        Movie.Video item = data.get(pos);
+                        if (item == null) continue;
+                        if (item.probeState == SourceProbeManager.STATE_UNKNOWN) {
+                            SourceProbeManager.get().probe(item);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
     }
 }

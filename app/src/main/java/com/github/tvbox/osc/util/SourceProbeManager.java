@@ -12,6 +12,7 @@ import com.github.tvbox.osc.bean.AbsXml;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.google.gson.Gson;
+import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 import com.thoughtworks.xstream.XStream;
 import com.thoughtworks.xstream.io.xml.DomDriver;
@@ -19,11 +20,18 @@ import com.thoughtworks.xstream.io.xml.DomDriver;
 import org.json.JSONObject;
 
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,33 +49,34 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 /**
- * Lightweight pre-flight probe for search result candidates: checks whether a
- * candidate is actually reachable / playable WITHOUT starting playback and
- * without downloading the media body.
+ * Lightweight pre-flight probe for search result candidates: tells whether a
+ * candidate looks playable WITHOUT starting playback and without downloading
+ * the media body.
  *
- * Step 1 - find candidate playable URLs:
- *   a) if the search result already carries play URLs (urlBean.infoList), use
- *      the first episode URL of each line directly;
- *   b) otherwise (most CatVod spiders omit vod_play_url in search results)
- *      resolve the candidate via the source's detail call, and for spider
- *      (type 3) / type 4 sources also run the same playerContent / play call
- *      the player would use to turn the line into the final media URL.
- *   This "b)" step is only triggered for cards that stay visible on screen
- *   (debounced in the adapter), so big result sets and fast scrolling do not
- *   flood spiders / network.
+ * Probing is paused while the aggregated search is still running so it never
+ * competes with search spiders / CPU; when the result grid is shown, only the
+ * cards that stay visible are probed (debounced in the adapter), and probe
+ * state updates are pushed to the already bound dots directly instead of
+ * rebinding the whole RecyclerView (no flicker / jank).
  *
- * Step 2 - cheap HTTP probe per URL:
- *   1) HEAD request (no body): 2xx + video/playlist Content-Type -> OK.
- *   2) If HEAD is blocked (403/405/5xx), ambiguous type, or claims text/html:
- *      GET with `Range: bytes=0-2047` and sniff the first bytes (#EXTM3U /
- *      ftyp / FLV / MKV / TS sync / RIFF-AVI / .RMF), rejecting HTML / JSON /
- *      images / plain text.
- *   Any URL OK -> green; all failed -> red; probing -> gray; unprobeable
- *   (magnet / parse-page / drive links) -> hidden.
+ * Step 1 - candidate URLs:
+ *   a) direct play URLs in the search result (urlBean.infoList);
+ *   b) otherwise the source's detail call (spider detailContent / HTTP API),
+ *      then the same playerContent / play call the player uses, including the
+ *      line flag and header, to obtain the final media URL. Lines that need a
+ *      web parse (parse/jx flags, playerUrl pages) are treated as "unknown"
+ *      rather than failed.
  *
- * Efficiency guards: 3 worker threads, short timeouts, bounded probes per
- * search, URL + detail result cache with TTL, cancellation when a new search
- * starts, and lazy probing of visible cards.
+ * Step 2 - cheap HTTP verification per URL:
+ *   HEAD (status / Content-Type / Content-Length); on ambiguity or blocked
+ *   methods, GET Range: bytes=0-2047 and sniff the first bytes (#EXTM3U,
+ *   ftyp, FLV, MKV/WebM, TS sync, RIFF-AVI, RMF). HTML/JSON/images are only
+ *   "failed" when the URL itself is clearly a media file (server error page);
+ *   otherwise they are "unknown". Network failures / 401 / 404 / 410 / empty
+ *   media bodies are "failed". Anything not confidently classifiable stays
+ *   "unknown" (gray) - red is reserved for confident failures.
+ *
+ * States: UNKNOWN / LOADING -> gray dot, OK -> green, FAIL -> red.
  */
 public class SourceProbeManager {
     public static final int STATE_UNKNOWN = 0;
@@ -76,18 +85,19 @@ public class SourceProbeManager {
     public static final int STATE_FAIL = 3;
 
     public interface Listener {
-        void onProbeStateChanged();
+        void onProbeStatesChanged(List<Movie.Video> changed);
     }
 
     private static final String TAG = "XiriBridge";
     private static final int MAX_CONCURRENT = 3;
-    private static final int MAX_PROBES_PER_GENERATION = 400;
-    private static final int MAX_URLS_PER_VIDEO = 2;
+    private static final int MAX_PROBES_PER_GENERATION = 600;
+    private static final int MAX_URLS_PER_VIDEO = 3;
     private static final int SNIFF_BYTES = 2048;
     private static final long CACHE_TTL_MS = 10 * 60 * 1000L;
-    private static final int CACHE_MAX = 800;
+    private static final int CACHE_MAX = 1000;
     private static final long DETAIL_TIMEOUT_SECONDS = 6;
     private static final long PLAY_TIMEOUT_SECONDS = 5;
+    private static final long NOTIFY_BATCH_MS = 60;
 
     private static final SourceProbeManager INSTANCE = new SourceProbeManager();
 
@@ -98,7 +108,6 @@ public class SourceProbeManager {
     private static class LineRef {
         String flag = "";
         String url = "";
-        JSONObject header;
 
         LineRef(String flag, String url) {
             this.flag = flag == null ? "" : flag;
@@ -113,8 +122,33 @@ public class SourceProbeManager {
     private final AtomicInteger submitted = new AtomicInteger(0);
     private final List<Call> runningCalls = new ArrayList<>();
     private final Map<String, List<Movie.Video>> resolving = new HashMap<>();
+    private final Map<String, List<WeakReference<Movie.Video>>> trackedVideos = new HashMap<>();
     private final Map<String, String> extendCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Set<Movie.Video> changedBuffer = Collections.newSetFromMap(new IdentityHashMap<Movie.Video, Boolean>());
     private volatile Listener listener;
+    private volatile boolean paused = false;
+    private boolean flushScheduled = false;
+
+    private final Runnable flushRunnable = new Runnable() {
+        @Override
+        public void run() {
+            List<Movie.Video> copy;
+            synchronized (changedBuffer) {
+                flushScheduled = false;
+                if (changedBuffer.isEmpty()) return;
+                copy = new ArrayList<>(changedBuffer);
+                changedBuffer.clear();
+            }
+            final Listener l = listener;
+            if (l != null) {
+                try {
+                    l.onProbeStatesChanged(copy);
+                } catch (Throwable t) {
+                    Log.w(TAG, "probe listener fail: " + t);
+                }
+            }
+        }
+    };
 
     private final LinkedHashMap<String, long[]> cache = new LinkedHashMap<String, long[]>(64, 0.75f, true) {
         @Override
@@ -141,12 +175,27 @@ public class SourceProbeManager {
         listener = l;
     }
 
+    /** Pause probing while the search itself is still running (no contention). */
+    public void setPaused(boolean p) {
+        paused = p;
+    }
+
+    public boolean isPaused() {
+        return paused;
+    }
+
     /** Abort queued/running probes (a new search is starting). */
     public void cancelAll() {
         generation.incrementAndGet();
         submitted.set(0);
         synchronized (resolving) {
             resolving.clear();
+        }
+        synchronized (trackedVideos) {
+            trackedVideos.clear();
+        }
+        synchronized (changedBuffer) {
+            changedBuffer.clear();
         }
         synchronized (runningCalls) {
             for (Call c : runningCalls) {
@@ -159,11 +208,58 @@ public class SourceProbeManager {
         }
     }
 
+    /** Called when real playback succeeded: confirm the candidate as playable. */
+    public void markPlayed(String sourceKey, String id) {
+        if (TextUtils.isEmpty(sourceKey) || TextUtils.isEmpty(id)) return;
+        final String key = sourceKey + "|" + id;
+        putDetailCached(key, STATE_OK);
+        List<Movie.Video> videos = new ArrayList<>();
+        synchronized (trackedVideos) {
+            List<WeakReference<Movie.Video>> refs = trackedVideos.get(key);
+            if (refs != null) {
+                for (WeakReference<Movie.Video> wr : refs) {
+                    Movie.Video v = wr.get();
+                    if (v != null) videos.add(v);
+                }
+            }
+        }
+        for (Movie.Video v : videos) {
+            applyState(v, STATE_OK);
+        }
+        Log.i(TAG, "probe markPlayed " + key);
+    }
+
+    private void trackVideo(Movie.Video v) {
+        if (v == null || TextUtils.isEmpty(v.sourceKey) || TextUtils.isEmpty(v.id)) return;
+        String key = v.sourceKey + "|" + v.id;
+        synchronized (trackedVideos) {
+            List<WeakReference<Movie.Video>> list = trackedVideos.get(key);
+            if (list == null) {
+                if (trackedVideos.size() > 1500) trackedVideos.clear();
+                list = new ArrayList<>();
+                trackedVideos.put(key, list);
+            }
+            for (WeakReference<Movie.Video> wr : list) {
+                if (wr.get() == v) return;
+            }
+            list.add(new WeakReference<>(v));
+        }
+    }
+
     public void probe(final Movie.Video video) {
         if (video == null) return;
         try {
+            trackVideo(video);
+            if (!TextUtils.isEmpty(video.sourceKey) && !TextUtils.isEmpty(video.id)) {
+                Integer known = getDetailCached(video.sourceKey + "|" + video.id);
+                if (known != null && known.intValue() == STATE_OK) {
+                    applyState(video, STATE_OK);
+                    return;
+                }
+            }
+            if (paused) return;
             final List<String> urls = pickProbeUrls(video);
-            if (!urls.isEmpty()) {
+            if (!urls.isEmpty() && canProbeDirect(video, urls)) {
                 probeMediaUrls(video, urls);
             } else {
                 probeViaDetail(video);
@@ -171,6 +267,28 @@ public class SourceProbeManager {
         } catch (Throwable t) {
             Log.w(TAG, "probe schedule fail: " + t);
         }
+    }
+
+    /**
+     * Only trust raw episode URLs from the search result when the player itself
+     * would feed them straight to the media player: type 3/4 sources always run
+     * playerContent / play first (the raw value may be a page URL or a token),
+     * and a source-level playerUrl means a web parse is involved.
+     */
+    private boolean canProbeDirect(Movie.Video video, List<String> urls) {
+        try {
+            SourceBean sb = ApiConfig.get().getSource(video.sourceKey);
+            if (sb == null) return false;
+            int type = sb.getType();
+            if (type == 3 || type == 4) return false;
+            String playerUrl = sb.getPlayerUrl() == null ? "" : sb.getPlayerUrl().trim();
+            if (!TextUtils.isEmpty(playerUrl)) return false;
+            for (String u : urls) {
+                if (isMediaExt(u) || DefaultConfig.isVideoFormat(u)) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ direct media URL probe
@@ -203,7 +321,8 @@ public class SourceProbeManager {
             @Override
             public void run() {
                 if (gen != generation.get()) return;
-                int result = STATE_FAIL;
+                int result = STATE_UNKNOWN;
+                int probed = 0;
                 try {
                     for (String u : urls) {
                         if (gen != generation.get()) return;
@@ -212,13 +331,17 @@ public class SourceProbeManager {
                         if (c != null) {
                             r = c;
                         } else {
-                            r = doProbe(u, null);
+                            r = doProbe(u, null, true);
                             putCached(u, r);
                         }
                         if (r == STATE_OK) {
                             result = STATE_OK;
                             break;
                         }
+                        if (r == STATE_FAIL) probed++;
+                    }
+                    if (result != STATE_OK) {
+                        result = probed > 0 ? STATE_FAIL : STATE_UNKNOWN;
                     }
                 } catch (Throwable t) {
                     Log.w(TAG, "probe error: " + t);
@@ -240,7 +363,7 @@ public class SourceProbeManager {
 
     private void probeViaDetail(final Movie.Video video) {
         if (TextUtils.isEmpty(video.sourceKey) || TextUtils.isEmpty(video.id)) {
-            return; // nothing to probe, keep hidden
+            return;
         }
         final String key = video.sourceKey + "|" + video.id;
         Integer cached = getDetailCached(key);
@@ -266,16 +389,14 @@ public class SourceProbeManager {
         pool.execute(new Runnable() {
             @Override
             public void run() {
-                int result = STATE_FAIL;
+                int result = STATE_UNKNOWN;
                 try {
                     if (gen == generation.get()) {
                         result = resolveAndProbeDetail(video, gen);
-                    } else {
-                        result = STATE_UNKNOWN;
                     }
                 } catch (Throwable t) {
                     Log.w(TAG, "detail probe error: " + t);
-                    result = STATE_FAIL;
+                    result = STATE_UNKNOWN;
                 }
                 Log.i(TAG, "probe detail " + key + " -> " + result);
                 finishDetailProbe(key, gen, result);
@@ -298,20 +419,16 @@ public class SourceProbeManager {
         if (gen != generation.get()) return;
         putDetailCached(key, result);
         final List<Movie.Video> list = watchers;
+        final int finalResult = result;
         main.post(new Runnable() {
             @Override
             public void run() {
                 if (gen != generation.get()) return;
-                boolean changed = false;
                 if (list != null) {
                     for (Movie.Video v : list) {
-                        if (v != null && v.probeState != result) {
-                            v.probeState = result;
-                            changed = true;
-                        }
+                        if (v != null) applyState(v, finalResult);
                     }
                 }
-                if (changed) notifyListener();
             }
         });
     }
@@ -322,55 +439,154 @@ public class SourceProbeManager {
             sb = ApiConfig.get().getSource(video.sourceKey);
         } catch (Throwable ignored) {
         }
-        if (sb == null) return STATE_FAIL;
+        if (sb == null) return STATE_UNKNOWN;
         String body = fetchDetailBody(sb, video.id);
         if (gen != generation.get()) return STATE_UNKNOWN;
-        if (body == null) return STATE_FAIL;
-        List<LineRef> lines = extractLinesFromDetail(body);
-        if (lines.isEmpty()) return STATE_UNKNOWN;
+        if (body == null) {
+            Log.i(TAG, "probe detail " + video.sourceKey + "|" + video.id + " type=" + sb.getType() + " detailBody=null");
+            return STATE_UNKNOWN;
+        }
+        List<LineRef> lines = extractLinesFromDetail(body, sb.getType() == 3);
+        if (lines.isEmpty()) {
+            Log.i(TAG, "probe detail " + video.sourceKey + "|" + video.id + " type=" + sb.getType()
+                    + " lines=0 bodyLen=" + body.length() + " head=" + body.substring(0, Math.min(80, body.length())).replace('\n', ' '));
+            return STATE_UNKNOWN;
+        }
 
-        int result = STATE_FAIL;
         int probed = 0;
+        int unknown = 0;
+        int potential = 0;
         int type = sb.getType();
         for (LineRef ln : lines) {
             if (gen != generation.get()) return STATE_UNKNOWN;
             String target = null;
             Map<String, String> headers = null;
+            boolean directFlag = true;
             if (type == 3) {
                 JSONObject jo = resolvePlayerContent(sb, ln.flag, ln.url);
-                if (jo == null) continue;
-                target = jo.optString("url", "");
-                headers = parseHeader(jo.optJSONObject("header"));
-                if (TextUtils.isEmpty(target) || !target.startsWith("http")) {
-                    // parse/jx only, no direct media url
+                if (jo == null) {
+                    unknown++;
                     continue;
                 }
-                Object parseObj = jo.opt("parse");
-                boolean needParse = false;
-                if (parseObj instanceof Boolean) needParse = (Boolean) parseObj;
-                else if (parseObj instanceof Number) needParse = ((Number) parseObj).intValue() != 0;
-                else if (parseObj instanceof String) needParse = "1".equals(parseObj) || "true".equalsIgnoreCase((String) parseObj);
-                if (needParse && !isMediaExt(target)) {
-                    // vip parse page: can't judge with a plain HTTP probe
+                JSONObject res = extractPlayResult(jo);
+                target = res.optString("url", "");
+                String prefix = res.optString("playUrl", "");
+                headers = parseHeader(res.opt("header"));
+                boolean webParse = needsWebParse(res) || prefix.startsWith("parse:") || prefix.startsWith("json:");
+                if (!webParse && !TextUtils.isEmpty(prefix) && !prefix.startsWith("json:") && !prefix.startsWith("parse:")) {
+                    target = prefix + target;
+                }
+                if (TextUtils.isEmpty(target) || !isHttp(target)) {
+                    // playerContent answered but gave no playable URL (e.g. needs
+                    // cloud-drive login, or an unresolved opaque token): the player
+                    // would fail with "获取播放信息错误" -> confident failure
+                    if (webParse) {
+                        unknown++;
+                    } else {
+                        probed++;
+                        Log.i(TAG, "probe detail " + video.sourceKey + "|" + video.id
+                                + " unplayable target=" + (target == null ? "" : target.substring(0, Math.min(60, target.length()))));
+                    }
                     continue;
                 }
+                if (webParse && !isMediaExt(target)) {
+                    potential++;
+                    continue;
+                }
+                directFlag = !webParse;
+                int r = probeUrlCached(target, headers, gen, directFlag);
+                if (r == STATE_OK) return STATE_OK;
+                if (r == STATE_FAIL) probed++;
+                else unknown++;
+                continue;
             } else if (type == 4) {
-                target = resolveType4PlayUrl(sb, ln.flag, ln.url);
-                if (TextUtils.isEmpty(target) || !target.startsWith("http")) continue;
+                JSONObject jo = resolveType4Play(sb, ln.flag, ln.url);
+                if (jo == null) {
+                    unknown++;
+                    continue;
+                }
+                JSONObject res = extractPlayResult(jo);
+                target = res.optString("url", "");
+                String prefix4 = res.optString("playUrl", "");
+                headers = parseHeader(res.opt("header"));
+                boolean webParse4 = needsWebParse(res) || prefix4.startsWith("parse:") || prefix4.startsWith("json:");
+                if (!webParse4 && !TextUtils.isEmpty(prefix4) && !prefix4.startsWith("json:") && !prefix4.startsWith("parse:")) {
+                    target = prefix4 + target;
+                }
+                if (TextUtils.isEmpty(target) || !isHttp(target)) {
+                    if (webParse4) {
+                        unknown++;
+                    } else {
+                        probed++;
+                    }
+                    continue;
+                }
+                if (webParse4 && !isMediaExt(target)) {
+                    potential++;
+                    continue;
+                }
+                directFlag = !webParse4;
+                int r = probeUrlCached(target, headers, gen, directFlag);
+                if (r == STATE_OK) return STATE_OK;
+                if (r == STATE_FAIL) probed++;
+                else unknown++;
+                continue;
             } else {
+                // type 0 / type 1: mimic SourceViewModel.getPlay(): a playerUrl or a
+                // non-video-format episode URL means the player runs a web parse
+                String playerUrl = sb.getPlayerUrl() == null ? "" : sb.getPlayerUrl().trim();
+                if (!TextUtils.isEmpty(playerUrl) || !DefaultConfig.isVideoFormat(ln.url)) {
+                    if (!isMediaExt(ln.url)) {
+                        potential++;
+                        continue;
+                    }
+                }
                 target = ln.url;
             }
-            if (!target.startsWith("http://") && !target.startsWith("https://")) continue;
-            int r = probeUrlCached(target, headers, gen);
+            if (!isHttp(target)) {
+                unknown++;
+                continue;
+            }
+            boolean direct = type != 0 && type != 1
+                    ? directFlag
+                    : TextUtils.isEmpty(sb.getPlayerUrl() == null ? "" : sb.getPlayerUrl().trim());
+            int r = probeUrlCached(target, headers, gen, direct);
             if (r == STATE_OK) return STATE_OK;
             if (r == STATE_FAIL) probed++;
+            else unknown++;
         }
-        if (result != STATE_OK && probed > 0) result = STATE_FAIL;
-        else if (probed == 0) result = STATE_UNKNOWN;
-        return result;
+        // be conservative: red only when every considered line failed and none was
+        // an unverifiable (parse / unresolved) line
+        int out = (probed > 0 && potential == 0 && probed >= unknown) ? STATE_FAIL : STATE_UNKNOWN;
+        Log.i(TAG, "probe detail " + video.sourceKey + "|" + video.id + " type=" + type + " lines=" + lines.size()
+                + " probed=" + probed + " unknown=" + unknown + " potential=" + potential + " -> " + out);
+        return out;
     }
 
-    private int probeUrlCached(String url, Map<String, String> headers, int gen) {
+    /** Some APIs wrap the play payload in {"data": {...}} / {"result": {...}}. */
+    private static JSONObject extractPlayResult(JSONObject jo) {
+        if (jo == null) return new JSONObject();
+        JSONObject urlHolder = jo.optJSONObject("data");
+        if (urlHolder != null && urlHolder.has("url")) return urlHolder;
+        JSONObject res = jo.optJSONObject("result");
+        if (res != null && res.has("url")) return res;
+        return jo;
+    }
+
+    private static boolean needsWebParse(JSONObject res) {
+        if (res == null) return false;
+        if (!TextUtils.isEmpty(res.optString("jx", ""))) {
+            // jx present means the app would try a web parser even when url looks direct
+            if (!res.has("parse")) return true;
+        }
+        Object p = res.opt("parse");
+        if (p instanceof Boolean) return (Boolean) p;
+        if (p instanceof Number) return ((Number) p).intValue() != 0;
+        if (p instanceof String) return "1".equals(p) || "true".equalsIgnoreCase((String) p);
+        return false;
+    }
+
+    private int probeUrlCached(String url, Map<String, String> headers, int gen, boolean direct) {
         if (gen != generation.get()) return STATE_UNKNOWN;
         String cacheKey = url;
         if (headers != null && !headers.isEmpty()) {
@@ -379,9 +595,10 @@ public class SourceProbeManager {
             } catch (Throwable ignored) {
             }
         }
+        if (!direct) cacheKey = cacheKey + "#w";
         Integer c = getCached(cacheKey);
         if (c != null) return c;
-        int r = doProbe(url, headers);
+        int r = doProbe(url, headers, direct);
         putCached(cacheKey, r);
         return r;
     }
@@ -421,7 +638,7 @@ public class SourceProbeManager {
         }
     }
 
-    private String resolveType4PlayUrl(SourceBean sb, String flag, String url) {
+    private JSONObject resolveType4Play(SourceBean sb, String flag, String url) {
         Response resp = null;
         Call call = null;
         try {
@@ -440,8 +657,7 @@ public class SourceProbeManager {
             track(call);
             resp = call.execute();
             if (resp == null || !resp.isSuccessful() || resp.body() == null) return null;
-            JSONObject jo = new JSONObject(resp.body().string());
-            return jo.optString("url", "");
+            return new JSONObject(resp.body().string());
         } catch (Throwable t) {
             return null;
         } finally {
@@ -455,7 +671,18 @@ public class SourceProbeManager {
         }
     }
 
-    private static Map<String, String> parseHeader(JSONObject o) {
+    private static Map<String, String> parseHeader(Object h) {
+        if (h == null) return null;
+        JSONObject o = null;
+        try {
+            if (h instanceof JSONObject) {
+                o = (JSONObject) h;
+            } else {
+                String s = String.valueOf(h).trim();
+                if (s.startsWith("{")) o = new JSONObject(s);
+            }
+        } catch (Throwable ignored) {
+        }
         if (o == null) return null;
         Map<String, String> out = new HashMap<>();
         try {
@@ -463,7 +690,10 @@ public class SourceProbeManager {
             while (it.hasNext()) {
                 String k = it.next();
                 String v = o.optString(k, null);
-                if (!TextUtils.isEmpty(k) && v != null) out.put(k, v);
+                if (TextUtils.isEmpty(k) || v == null) continue;
+                String tv = v.trim();
+                if (tv.isEmpty() || "null".equalsIgnoreCase(tv) || "undefined".equalsIgnoreCase(tv)) continue;
+                out.put(k, v);
             }
         } catch (Throwable ignored) {
         }
@@ -573,11 +803,17 @@ public class SourceProbeManager {
         return ext;
     }
 
-    private List<LineRef> extractLinesFromDetail(String body) {
+    private List<LineRef> extractLinesFromDetail(String body, boolean allowNonHttp) {
         List<LineRef> out = new ArrayList<>();
         if (TextUtils.isEmpty(body)) return out;
         String trimmed = body.trim();
         AbsXml ax = null;
+        if (!trimmed.startsWith("<")) {
+            // most spiders return the standard JSON vod shape; parse generically first
+            // so missing vod_play_from / custom wrappers still yield lines
+            extractLinesFromJson(trimmed, allowNonHttp, out);
+            if (!out.isEmpty()) return out;
+        }
         if (trimmed.startsWith("<")) {
             try {
                 XStream xstream = new XStream(new DomDriver());
@@ -614,8 +850,9 @@ public class SourceProbeManager {
                 if (info == null || TextUtils.isEmpty(info.urls)) continue;
                 String first = firstEpisodeUrl(info.urls);
                 if (TextUtils.isEmpty(first)) continue;
-                if (!first.startsWith("http://") && !first.startsWith("https://")) continue;
+                if (!isHttp(first) && !allowNonHttp) continue;
                 if (first.contains("127.0.0.1") || first.contains("localhost")) continue;
+                if (first.startsWith("magnet:") || first.startsWith("tvbox-drive://")) continue;
                 if (direct.containsKey(first) || others.containsKey(first)) continue;
                 LineRef ref = new LineRef(info.flag, first);
                 if (isMediaExt(first)) direct.put(first, ref);
@@ -634,13 +871,82 @@ public class SourceProbeManager {
         return out;
     }
 
+    private static boolean isHttp(String u) {
+        return u != null && (u.startsWith("http://") || u.startsWith("https://"));
+    }
+
+    /**
+     * Generic JSON detail parser: handles the standard {list:[{vod_play_from,
+     * vod_play_url}]} shape even when vod_play_from is missing, plus common
+     * wrappers ({data:{list:...}}, bare array) and a few alternate field names.
+     */
+    private static void extractLinesFromJson(String json, boolean allowNonHttp, List<LineRef> out) {
+        try {
+            com.google.gson.JsonElement root = JsonParser.parseString(json);
+            com.google.gson.JsonArray arr = null;
+            if (root.isJsonArray()) {
+                arr = root.getAsJsonArray();
+            } else if (root.isJsonObject()) {
+                com.google.gson.JsonObject o = root.getAsJsonObject();
+                if (o.has("list") && o.get("list").isJsonArray()) arr = o.getAsJsonArray("list");
+                else if (o.has("data") && o.get("data").isJsonObject()) {
+                    com.google.gson.JsonObject d = o.getAsJsonObject("data");
+                    if (d.has("list") && d.get("list").isJsonArray()) arr = d.getAsJsonArray("list");
+                }
+            }
+            if (arr == null || arr.size() == 0) return;
+            com.google.gson.JsonElement first = arr.get(0);
+            if (!first.isJsonObject()) return;
+            com.google.gson.JsonObject vod = first.getAsJsonObject();
+            String from = optStr(vod, "vod_play_from", optStr(vod, "play_from", ""));
+            String urlStr = optStr(vod, "vod_play_url", optStr(vod, "play_url", ""));
+            if (!TextUtils.isEmpty(urlStr)) {
+                String[] flags = TextUtils.isEmpty(from) ? new String[0] : from.split("\\$\\$\\$");
+                String[] lines = urlStr.split("\\$\\$\\$");
+                LinkedHashMap<String, LineRef> direct = new LinkedHashMap<>();
+                LinkedHashMap<String, LineRef> others = new LinkedHashMap<>();
+                for (int i = 0; i < lines.length; i++) {
+                    String flag = (i < flags.length && !TextUtils.isEmpty(flags[i])) ? flags[i] : ("线路" + i);
+                    String firstEp = firstEpisodeUrl(lines[i]);
+                    if (TextUtils.isEmpty(firstEp)) continue;
+                    if (!isHttp(firstEp) && !allowNonHttp) continue;
+                    if (firstEp.contains("127.0.0.1") || firstEp.contains("localhost")) continue;
+                    if (firstEp.startsWith("magnet:") || firstEp.startsWith("tvbox-drive://")) continue;
+                    if (direct.containsKey(firstEp) || others.containsKey(firstEp)) continue;
+                    LineRef ref = new LineRef(flag, firstEp);
+                    if (isMediaExt(firstEp)) direct.put(firstEp, ref);
+                    else others.put(firstEp, ref);
+                }
+                for (LineRef r : direct.values()) {
+                    if (out.size() >= MAX_URLS_PER_VIDEO) break;
+                    out.add(r);
+                }
+                for (LineRef r : others.values()) {
+                    if (out.size() >= MAX_URLS_PER_VIDEO) break;
+                    out.add(r);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String optStr(com.google.gson.JsonObject o, String key, String def) {
+        try {
+            if (o == null || !o.has(key) || o.get(key).isJsonNull()) return def;
+            com.google.gson.JsonElement e = o.get(key);
+            return e.isJsonPrimitive() ? e.getAsString() : def;
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
     // ------------------------------------------------------------------ state helpers
 
     private void applyState(Movie.Video v, int state) {
         if (v == null) return;
         if (v.probeState == state) return;
         v.probeState = state;
-        notifyListener();
+        queueChanged(v);
     }
 
     private void setStateSilently(Movie.Video v, int state) {
@@ -648,28 +954,13 @@ public class SourceProbeManager {
         if (v.probeState == STATE_UNKNOWN) v.probeState = state;
     }
 
-    private void notifyListener() {
-        final Listener l = listener;
-        if (l == null) return;
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            try {
-                l.onProbeStateChanged();
-            } catch (Throwable ignored) {
-            }
-        } else {
-            main.post(new Runnable() {
-                @Override
-                public void run() {
-                    Listener cur = listener;
-                    if (cur != null) {
-                        try {
-                            cur.onProbeStateChanged();
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                }
-            });
+    private void queueChanged(Movie.Video v) {
+        synchronized (changedBuffer) {
+            changedBuffer.add(v);
+            if (flushScheduled) return;
+            flushScheduled = true;
         }
+        main.postDelayed(flushRunnable, NOTIFY_BATCH_MS);
     }
 
     // ------------------------------------------------------------------ URL picking
@@ -783,7 +1074,7 @@ public class SourceProbeManager {
         return b.header("User-Agent", UA.random()).header("Accept", "*/*");
     }
 
-    private int doProbe(String url, Map<String, String> headers) {
+    private int doProbe(String url, Map<String, String> headers, boolean direct) {
         boolean inconclusive = false;
         try {
             Request req = applyHeaders(new Request.Builder().url(url).head(), headers).build();
@@ -807,14 +1098,14 @@ public class SourceProbeManager {
                     if (ct.contains("text/html") || ct.contains("application/json")
                             || ct.contains("text/xml") || ct.contains("application/xml")) {
                         // anti-leech / error page, or just a mislabeled playlist: verify the first bytes
-                        return rangeGetProbe(url, headers);
+                        return rangeGetProbe(url, headers, direct);
                     }
                     if (ct.isEmpty() || ct.contains("text/plain") || ct.contains("octet-stream")
                             || ct.contains("binary") || ct.contains("download")) {
                         if (isMediaExt(url) && len != 0) return STATE_OK;
-                        return rangeGetProbe(url, headers);
+                        return rangeGetProbe(url, headers, direct);
                     }
-                    return rangeGetProbe(url, headers);
+                    return rangeGetProbe(url, headers, direct);
                 }
                 if (code == 404 || code == 410 || code == 401) return STATE_FAIL;
                 // 400 / 403 / 405 / 416 / 5xx: HEAD may be blocked, verify with a tiny GET
@@ -829,18 +1120,32 @@ public class SourceProbeManager {
                 }
             }
         } catch (Throwable t) {
-            // DNS failure / connection refused / TLS error / timeout: GET would fail too
-            return STATE_FAIL;
+            if (t instanceof UnknownHostException || t instanceof ConnectException
+                    || t instanceof NoRouteToHostException) {
+                return STATE_FAIL;
+            }
+            // some servers just drop HEAD connections: verify with a tiny GET
+            inconclusive = true;
         }
-        return inconclusive ? rangeGetProbe(url, headers) : STATE_FAIL;
+        return inconclusive ? rangeGetProbe(url, headers, direct) : STATE_FAIL;
     }
 
-    private int rangeGetProbe(String url, Map<String, String> headers) {
+    private int rangeGetProbe(String url, Map<String, String> headers, boolean direct) {
+        int r = rangeGet(url, headers, true, direct);
+        if (r == RETRY_WITHOUT_RANGE) {
+            r = rangeGet(url, headers, false, direct);
+        }
+        return r == RETRY_WITHOUT_RANGE ? STATE_UNKNOWN : r;
+    }
+
+    private static final int RETRY_WITHOUT_RANGE = -2;
+
+    private int rangeGet(String url, Map<String, String> headers, boolean useRange, boolean direct) {
         Response resp = null;
         Call call = null;
         try {
-            Request.Builder rb = new Request.Builder().url(url).get()
-                    .header("Range", "bytes=0-" + (SNIFF_BYTES - 1));
+            Request.Builder rb = new Request.Builder().url(url).get();
+            if (useRange) rb.header("Range", "bytes=0-" + (SNIFF_BYTES - 1));
             Request req = applyHeaders(rb, headers).build();
             call = client.newCall(req);
             track(call);
@@ -848,6 +1153,7 @@ public class SourceProbeManager {
             if (resp == null) return STATE_FAIL;
             int code = resp.code();
             String ct = lower(resp.header("Content-Type"));
+            if (code == 416) return useRange ? RETRY_WITHOUT_RANGE : STATE_UNKNOWN;
             if (code != 200 && code != 206) return STATE_FAIL;
             byte[] buf = new byte[SNIFF_BYTES];
             int n = 0;
@@ -867,7 +1173,7 @@ public class SourceProbeManager {
                     }
                 }
             }
-            return evaluateContent(code, ct, url, buf, n);
+            return evaluateContent(code, ct, url, buf, n, direct);
         } catch (Throwable t) {
             return STATE_FAIL;
         } finally {
@@ -881,18 +1187,22 @@ public class SourceProbeManager {
         }
     }
 
-    private int evaluateContent(int code, String ct, String url, byte[] b, int n) {
+    private int evaluateContent(int code, String ct, String url, byte[] b, int n, boolean direct) {
         if (code != 200 && code != 206) return STATE_FAIL;
-        if (n <= 0) return isMediaContentType(ct) ? STATE_OK : STATE_FAIL;
+        boolean mediaUrl = isMediaExt(url);
+        if (n <= 0) {
+            return isMediaContentType(ct) ? STATE_OK : STATE_UNKNOWN;
+        }
         if (startsWithM3u8(b, n)) return STATE_OK;
-        if (isImageMagic(b, n)) return STATE_FAIL;
-        if (isHtmlOrJson(b, n)) return STATE_FAIL;
+        if (isImageMagic(b, n)) return (mediaUrl || direct) ? STATE_FAIL : STATE_UNKNOWN;
+        if (isHtmlOrJson(b, n)) return (mediaUrl || direct) ? STATE_FAIL : STATE_UNKNOWN;
         if (isMediaMagic(b, n)) return STATE_OK;
         if (isMediaContentType(ct)) return STATE_OK;
-        if ((ct.contains("octet-stream") || ct.contains("binary") || ct.isEmpty()) && isMediaExt(url)) {
+        // extensionless signed CDN URLs often come back as octet-stream / binary
+        if (ct.contains("octet-stream") || ct.contains("binary") || ct.isEmpty()) {
             return STATE_OK;
         }
-        return STATE_FAIL;
+        return STATE_UNKNOWN;
     }
 
     // ------------------------------------------------------------------ format sniffing

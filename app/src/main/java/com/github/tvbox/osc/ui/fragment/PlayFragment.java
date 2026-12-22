@@ -1430,7 +1430,7 @@ public class PlayFragment extends BaseLazyFragment {
         progressKey = mVodInfo.sourceKey + mVodInfo.id + mVodInfo.playFlag + mVodInfo.getplayIndex();
         acmSessionKey = acm.sessionKey(sourceKey, mVodInfo.id, mVodInfo.playFlag, mVodInfo.getplayIndex());
         acm.beginTitle(sourceKey, mVodInfo.id, mVodInfo.name);
-        statsTracker.begin(sourceKey != null ? sourceKey : mVodInfo.sourceKey, mVodInfo.playFlag);
+        statsTracker.begin(sourceKey != null ? sourceKey : mVodInfo.sourceKey, mVodInfo.playFlag, mVodInfo.id);
         acmCurrentParse = null;
         acmFromCache = false;
         boolean bypassCache = acmBypassCache;

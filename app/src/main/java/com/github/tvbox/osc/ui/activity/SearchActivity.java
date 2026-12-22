@@ -57,6 +57,7 @@ import com.github.tvbox.osc.ui.tv.widget.SearchKeyboard;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.PlayStatsManager;
+import com.github.tvbox.osc.util.ProbeDotHelper;
 import com.github.tvbox.osc.util.SearchHelper;
 import com.github.tvbox.osc.util.SettingsUtil;
 import com.github.tvbox.osc.util.SourceProbeManager;
@@ -127,27 +128,17 @@ public class SearchActivity extends BaseActivity {
     private SearchCheckboxDialog mSearchCheckboxDialog = null;
 
     // ---- candidate pre-probe state dots + success-rate ranking ----
-    private final Handler probeUiHandler = new Handler(Looper.getMainLooper());
-    private boolean probeRefreshScheduled = false;
+    // State updates only recolor the dots of visible cards (no adapter rebind).
     private boolean probeListenerBound = false;
-    private final Runnable probeRefreshRunnable = new Runnable() {
+    private final SourceProbeManager.Listener probeListener = new SourceProbeManager.Listener() {
         @Override
-        public void run() {
-            probeRefreshScheduled = false;
+        public void onProbeStatesChanged(List<Movie.Video> changed) {
             try {
-                if (searchAdapter != null && searchAdapter.getData() != null && !searchAdapter.getData().isEmpty()) {
-                    searchAdapter.notifyDataSetChanged();
+                if (searchAdapter != null) {
+                    ProbeDotHelper.applyChanged(mGridView, searchAdapter.getData(), changed);
                 }
             } catch (Throwable ignored) {
             }
-        }
-    };
-    private final SourceProbeManager.Listener probeListener = new SourceProbeManager.Listener() {
-        @Override
-        public void onProbeStateChanged() {
-            if (probeRefreshScheduled) return;
-            probeRefreshScheduled = true;
-            probeUiHandler.postDelayed(probeRefreshRunnable, 150);
         }
     };
 
@@ -740,6 +731,7 @@ public class SearchActivity extends BaseActivity {
     private void search(String title) {
         cancel();
         SourceProbeManager.get().cancelAll();
+        SourceProbeManager.get().setPaused(true);
         showLoading();
         this.searchTitle = title;
         mGridView.setVisibility(View.GONE);
@@ -792,6 +784,7 @@ public class SearchActivity extends BaseActivity {
             allRunCount.incrementAndGet();
         }
         if (siteKey.size() <= 0) {
+            SourceProbeManager.get().setPaused(false);
             Toast.makeText(mContext, getString(R.string.search_site), Toast.LENGTH_SHORT).show();
             //showEmpty();
             return;
@@ -832,6 +825,10 @@ public class SearchActivity extends BaseActivity {
                 showEmpty();
             }
             cancel();
+            SourceProbeManager.get().setPaused(false);
+            if (Hawk.get(HawkConfig.SEARCH_VIEW, 0) != 0) {
+                ProbeDotHelper.probeVisible(mGridView, searchAdapter.getData());
+            }
         }
     }
 
@@ -864,10 +861,10 @@ public class SearchActivity extends BaseActivity {
         } catch (Throwable th) {
             th.printStackTrace();
         }
-        probeUiHandler.removeCallbacks(probeRefreshRunnable);
         if (probeListenerBound) {
             probeListenerBound = false;
             SourceProbeManager.get().setListener(null);
+            SourceProbeManager.get().setPaused(false);
             SourceProbeManager.get().cancelAll();
         }
         EventBus.getDefault().unregister(this);

@@ -283,3 +283,17 @@ frida 全链路打点发现：配置缓存其实 9ms 就解析完了，真正拖
   - `FastSearchActivity` / `SearchActivity`：注册 `SourceProbeManager.Listener`，状态变化 150ms 节流 `notifyDataSetChanged()`；`onDestroy` 解绑并取消探测。`FastSearchAdapter` / `SearchAdapter`（海报模式）在 `convert` 中绑定状态点并懒触发探测。
   - 实测：盒子搜索「三体」后可见卡片右上角出现绿点（河豚 `cy_hetunmanju`、麦田 `MaiTian` 等）；麦田 `202115` 探测为绿且实际 `OPEN_AND_PLAY` 播放成功，部分麦田/红果候选为红或隐藏；`logcat -s XiriBridge` 可见 `probe detail <key> -> 2/3/0` 与 `play stats OK/FAIL ... siteRate=...`。
 
+
+## 13. 预探测第二版：消除误标红/漏点，改为局部刷新与搜索后探测（2026-12-23）
+
+针对反馈「有些能播的片源被标红、大量片源没有指示点；后台测试拖累搜索页导致卡片闪烁、App 卡顿」：
+
+- **不再全表刷新，零重绑**：`SourceProbeManager.Listener` 改为 `onProbeStatesChanged(List<Movie.Video> changed)`，状态变更进入 `changedBuffer`，60ms 节流后回调；`ProbeDotHelper.applyChanged(rv, data, changed)` 只遍历 RecyclerView 当前已附着的可见 child，命中 changed 的才 `bind`，且 `GradientDrawable` 复用仅 `setColor`，不调用 `notifyDataSetChanged()`、不重载图片，卡片不闪烁。
+- **搜索期间暂停探测**：`FastSearchActivity` / `SearchActivity` 在 `search()` 时 `SourceProbeManager.setPaused(true)`，等 `allRunCount` 归零（结果排序完成）后 `setPaused(false)`，再由 `ProbeDotHelper.probeVisible()` 在下一帧布局后仅对当前可见卡片触发探测；滚动时才由 adapter 的 `bindAndProbe` 懒探测新露出的卡片。探测不再与 spider 搜索争抢线程与网络。
+- **消除「能播却被标红」**：
+  - type 3 / type 4 片源不再直接探测搜索列表里的原始链接（可能是网页地址/加密 token），统一先走详情 + `playerContent` / `play` 拿最终地址；
+  - 线路取链改用通用 JSON 解析（`extractLinesFromJson`），支持缺少 `vod_play_from`、`data.list` 包装、裸数组以及 `222916@@@PAN1@@@1`、`hg-episode-v1:...`、`1$base64` 等非 http 的 spider 内部 token（type 3 放行，再交给 `playerContent` 解析）；
+  - `header` 兼容对象与 JSON 字符串两种返回（如 `{"User-Agent":"null"}` 的 null 值字段直接丢弃），并参与探测请求与缓存 key；兼容 `{data:{url}}` / `{result:{url}}`、`playUrl` 前缀、`parse:`/`json:` 前缀；
+  - 判定收敛：`parse/jx` 等网页解析线路、`playerUrl` 包装线路记 `potential`（不判红）；网络超时/连接重置/未知类型按 `unknown`；只有 `probed>0 && potential==0 && probed>=unknown` 才判红。HTML/JSON/图片仅在「URL 本身就是媒体扩展名」或「播放器会把它直接交给 ExoPlayer（`playerContent` 返回 parse=0/jx=0 且非网页解析）」时才判红；
+  - `playerContent` / type 4 返回成功但无 http 地址（如红果短剧提示「没登录网盘」、麦田部分 `NBY-...` 无法播放 token）视为确定失败；真实播放成功（`STATE_PLAYING`）时 `PlayStatsTracker.begin(sourceKey, flag, videoId)` → `SourceProbeManager.markPlayed(sourceKey, videoId)` 把对应候选强制置绿并写入详情缓存。
+- **实测（盒子 192.168.5.170）**：搜索「庆余年」282 条结果，主网格河豚/麦田/MiNO 等可见卡片全部稳定出现圆点（之前 MiNO、KanJuMe、红果、河豚部分无点，是因为 `vod_play_url` 解析被非 http 过滤或 AbsJson 缺 `vod_play_from` 导致解析为空）；麦田列表 6 绿 2 红（红点为 YOUKU 套壳 `NBY-...` token，`playerContent` `parse=0` 无有效 URL，App 播放必失败）；红果短剧因需网盘登录显示红点；点开绿色麦田卡片预览播放成功并输出 `play stats OK src=MaiTian ...` 与 `probe markPlayed MaiTian|292816`，界面无白圈。滚动/切换筛选时仅可见卡片被探测，无整表重绑日志。
