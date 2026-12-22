@@ -198,3 +198,12 @@ $ADB -s $D shell "logcat -d -s XiriBridge:*"
 | `app/src/main/java/com/github/tvbox/osc/receiver/DetailReceiver.java` | 打开详情广播（已有） |
 | `app/src/main/java/com/github/tvbox/osc/bean/Movie.java` | 搜索结果 `Movie.Video` 模型 |
 | `.github/workflows/build.yml` | GitHub Actions 构建 |
+
+---
+
+## 6. 影视仓首页 UI 移植与动态调试（2026-12-22）
+
+- 首页布局/资源/逻辑直接按影视仓 APK（6.1.7，jadx 反编译）移植：`HomeActivity` / `UserFragment` / `HomeHotVodAdapter` / `HomeTabBean` / `HomeTabManager`，以及 `activity_home.xml`、`fragment_user.xml`、`activity_home_top_indicator.xml`、`home_tab_view.xml`、`item_home_sort.xml`、`item_grid.xml`、`item_user_hot_vod.xml` 与对应 drawable/colors/dimens/ids。
+- 同配置源加载失败修复：`ApiConfig.parseJson` 对 `lives` 无 `type` 字段不再 NPE；`HomeActivity.onPause` 只移除时钟任务，不再清掉配置/Jar 加载回调（系统权限弹窗导致卡 loading）。
+- 首页默认推荐模式对齐影视仓：`App.initParams()` 中 `HOME_REC` 默认 `0`（豆瓣热播）。老用户若已存 `home_rec=1`，可在设置中切换，或用 frida 调用 `Hawk.put("home_rec", Integer.valueOf(0))` 后重启首页。
+- Frida 动态调试环境（沙箱外系统 Python）：`C:/Users/10456/AppData/Local/Programs/Python/Python313/Scripts/frida.exe`（17.32.1，frida-tools 14.13.2）以及 `C:/Users/10456/tools/frida/venv16/`（frida 16.1.0，Java 桥接在 Android 9 32 位正常）；盒子端 `/data/local/tmp/frida-server`（16.1.0 android-arm）。代理：`http://127.0.0.1:7897`。
