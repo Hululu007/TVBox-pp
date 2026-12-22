@@ -1,8 +1,8 @@
 name: Build APK
 
+# Build on demand only: small commits should not burn CI minutes.
+# Trigger via Actions > Build APK > Run workflow (or dispatch API) when a batch is verified.
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
 
 jobs:

@@ -1,8 +1,8 @@
 # 交接说明（HANDOFF）
 
-本仓库是「影视仓」的**源码重建版**：以开源项目 [takagen99/Box](https://github.com/takagen99/Box) 为基座（影视仓 APK 的上游就是它），目标是补齐影视仓相对 Box 的新增功能，并增强与「夏杰语音」的语音助手对接，同时用 GitHub Actions 自动构建 APK。
+本仓库是「影视仓」的**源码重建版**：以开源项目 [takagen99/Box](https://github.com/takagen99/Box) 为基座（影视仓 APK 的上游就是它），目标是补齐影视仓相对 Box 的新增功能，并增强与「夏杰语音」的语音助手对接，同时用 GitHub Actions 按需构建 APK。
 
-> 接手前先读本文件。所有改动都在 `main` 分支，构建看 Actions 产物。
+> 接手前先读本文件。所有改动都在 `main` 分支；**CI 不再随每次 push 构建**，只在主动触发时产出新 APK，见第 10 节。
 
 ---
 
@@ -10,20 +10,20 @@
 
 - 仓库：`https://github.com/zjh12120/TVBox`（public，main）
 - 基线：`takagen99/Box` 源码（已重置 git 历史，首个 commit `964db93` 为上游基线）
-- 当前最新 commit：`f243157`（含 CI 修复，见下方）
+- 当前最新 commit：见 `git log -1`（早期 `f243157` 含 CI 修复；近期提交见第 9 节）
 - 包名：`com.github.tvbox.osc.tk`（generic flavor；与盒子上的影视仓 `com.huawei.himovceie` 可共存，互不影响）
-- 构建产物：`app/build/outputs/apk/armeabiGenericNormal/debug/TVBox_debug-armeabi-generic-java.apk`（约 36MB，debug 签名，可直接安装）
+- 构建产物：`app/build/outputs/apk/armeabiGenericNormal/release/TVBox_release-armeabi-generic-java.apk`（R8 收缩后约 16MB，用本机 `~/.android/debug.keystore` 同别名签名，可直接覆盖安装不丢配置）
 
 ### GitHub Actions（已验证通过，2026-12-22）
 
 `.github/workflows/build.yml`：
 
-- push 到 `main` 或手动 `workflow_dispatch` 触发
+- **仅 `workflow_dispatch` 手动触发**（不为小改动自动构建，见第 10 节）
 - `ubuntu-latest` + Temurin JDK 17 + **直接使用 runner 预装的 Android SDK**（`/usr/local/lib/android/sdk`，不要用 `android-actions/setup-android@v3`：runner 镜像里的 cmdline-tools 16.0 已无 `tools` 包，该 action 会失败）；脚本里动态查找 `sdkmanager`，并写入 `ANDROID_HOME`/`ANDROID_SDK_ROOT`
 - 安装 `platforms;android-34`、`build-tools;34.0.0`、`build-tools;30.0.3`（`pyramid` 模块声明了 30.0.3）、`platform-tools`
 - 构建前生成 `local.properties`（`sdk.dir=$ANDROID_HOME`），否则 `:pyramid` 配置阶段报 `local.properties (No such file or directory)`
-- 执行 `./gradlew --no-daemon app:assembleArmeabiGenericNormalDebug`（约 4 分钟）
-- 上传 artifact：`TVBox-debug-armeabi`（zip 约 34MB，解压后即 APK）
+- 执行 `./gradlew --no-daemon app:assembleArmeabiGenericNormalRelease`（约 4 分钟，开启 R8）
+- 上传 artifact：`TVBox-release-armeabi`（解压后即 APK）
 - CI 里会把 `gradle/wrapper/gradle-wrapper.properties` 临时改成官方 `services.gradle.org`；本地文件里是腾讯镜像（国内本地构建用）
 
 ### 本地构建（Windows 已验证）
@@ -250,3 +250,10 @@ frida 全链路打点发现：配置缓存其实 9ms 就解析完了，真正拖
 - **根因**：此前本地与 CI（`build.yml`）一直构建 `assembleArmeabiGenericNormalDebug`，`minifyEnabled false`，导致 20 个 dex / 31MB；影视仓是 R8 混淆压缩后的 release 包（4 个 dex / 19.7MB）。Android 9 ART 冷启动加载/校验 dex 的耗时差约 2.75s（进程到 `App.onCreate`）叠加首屏初始化差 ~0.8s，正是「改了半天仍比影视仓慢」的原因；第一档源码优化本身有效，但被 debug 包体积淹没。
 - **改动**：`build.gradle` 为 release 配置本机 `~/.android/debug.keystore` 签名（与 debug 签名一致，可直接覆盖安装不丢配置），`build.yml` 改为构建/上传 release APK（CI 上生成同别名固定 debug keystore）。本地 release 实测 `Displayed` ~1.1s，已追平并略快于影视仓原版，首页截图与影视仓一致。
 - **调试提示**：release 经 R8 混淆，frida 按原类名 hook 需改用 debug 包；日常使用/发布应以 release 为准。
+
+## 10. 构建节奏约定（2026-12-22）
+
+- **不要为小改动频繁触发 GitHub 构建**。`.github/workflows/build.yml` 已移除 `on: push`，只保留 `workflow_dispatch`，push 代码不会再自动跑 Actions。
+- 由维护者（AI 助手）把握时机：先在本地验证/批量合并改动，确认无回归后再通过 Actions 手动触发或 dispatch API 构建一次 release APK 并上传 artifact。
+- 手动触发方式：GitHub 仓库 Actions → `Build APK` → `Run workflow`；或用带 `Actions: write` 的 token POST `/repos/zjh12120/TVBox/actions/workflows/build.yml/dispatches` `{"ref":"main"}`。
+
