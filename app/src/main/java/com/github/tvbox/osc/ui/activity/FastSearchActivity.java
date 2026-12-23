@@ -372,9 +372,58 @@ public class FastSearchActivity extends BaseActivity {
             String title = intent.getStringExtra("title");
             autoPlayOnFinish = pendingAutoPlay || intent.getBooleanExtra("autoplay", false);
             pendingAutoPlay = false;
-            showLoading();
-            search(title);
+            startSearchSafely(title);
         }
+    }
+
+    // Voice/deep-link cold start can launch FastSearchActivity before HomeActivity,
+    // which is the only place that normally loads ApiConfig and the spider jar.
+    private void startSearchSafely(final String title) {
+        showLoading();
+        if (ApiConfig.get().getSourceBeanList() != null && !ApiConfig.get().getSourceBeanList().isEmpty()) {
+            search(title);
+            return;
+        }
+        ApiConfig.get().loadConfig(true, new ApiConfig.LoadConfigCallback() {
+            @Override
+            public void success() {
+                runOnUiThread(() -> ensureJarThenSearch(title));
+            }
+
+            @Override
+            public void retry() {
+                runOnUiThread(() -> search(title));
+            }
+
+            @Override
+            public void error(String msg) {
+                runOnUiThread(() -> search(title));
+            }
+        }, this);
+    }
+
+    private void ensureJarThenSearch(final String title) {
+        String spider = ApiConfig.get().getSpider();
+        if (spider == null || spider.isEmpty()) {
+            search(title);
+            return;
+        }
+        ApiConfig.get().loadJar(true, spider, new ApiConfig.LoadConfigCallback() {
+            @Override
+            public void success() {
+                runOnUiThread(() -> search(title));
+            }
+
+            @Override
+            public void retry() {
+                runOnUiThread(() -> search(title));
+            }
+
+            @Override
+            public void error(String msg) {
+                runOnUiThread(() -> search(title));
+            }
+        });
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
@@ -383,8 +432,7 @@ public class FastSearchActivity extends BaseActivity {
             String title = (String) event.obj;
             autoPlayOnFinish = pendingAutoPlay;
             pendingAutoPlay = false;
-            showLoading();
-            search(title);
+            startSearchSafely(title);
         }
     }
 
@@ -410,6 +458,9 @@ public class FastSearchActivity extends BaseActivity {
     }
 
     private void search(String title) {
+        // On cold-start voice search, ApiConfig may have been loaded after initData(),
+        // so refresh the checked-source map against the loaded config before searching.
+        initCheckedSourcesForSearch();
         cancel();
         SourceProbeManager.get().cancelAll();
         SourceProbeManager.get().setPaused(true);

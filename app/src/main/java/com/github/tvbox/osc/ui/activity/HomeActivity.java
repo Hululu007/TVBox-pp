@@ -154,6 +154,12 @@ public class HomeActivity extends BaseActivity {
 
     // takagen99: Added to allow read string
     public static Resources getRes() {
+        // Cold-start voice/deep-link intents can launch FastSearchActivity before
+        // HomeActivity is ever created; fall back to the Application resources so
+        // ApiConfig and other callers never hit a null static Resources.
+        if (res == null && App.getInstance() != null) {
+            res = App.getInstance().getResources();
+        }
         return res;
     }
 
