@@ -448,6 +448,7 @@ public class SearchActivity extends BaseActivity {
 
             @Override
             public void onClick(View view) {
+                initCheckedSourcesForSearch();
                 int i;
                 List<SourceBean> requestList = new ArrayList<>(ApiConfig.get().getSourceBeanList());
                 if (requestList.size() > 0) {
@@ -647,7 +648,7 @@ public class SearchActivity extends BaseActivity {
                 refreshSearchHistory(title);
                 jumpActivity(FastSearchActivity.class, bundle);
             } else {
-                search(title);
+                startSearchSafely(title);
             }
         }
         // 加载热词
@@ -692,9 +693,26 @@ public class SearchActivity extends BaseActivity {
     }
 
     private void refreshQRCode() {
-        String address = ControlManager.get().getAddress(false);
-        tvAddress.setText(String.format("远程搜索使用手机/电脑扫描下面二维码或者直接浏览器访问地址\n%s", address));
-        ivQRCode.setImageBitmap(QRCodeGen.generateBitmap(address, 300, 300));
+        try {
+            String address = ControlManager.get().getAddress(false);
+            if (TextUtils.isEmpty(address)) {
+                // SearchActivity may be cold-started (voice / broadcast) before
+                // HomeActivity, so the remote server has not been started yet.
+                ControlManager.get().startServer();
+                address = ControlManager.get().getAddress(false);
+            }
+            if (TextUtils.isEmpty(address)) {
+                tvAddress.setText("远程搜索服务未启动");
+                ivQRCode.setImageBitmap(null);
+                ivQRCode.setVisibility(View.GONE);
+                return;
+            }
+            tvAddress.setText(String.format("远程搜索使用手机/电脑扫描下面二维码或者直接浏览器访问地址\n%s", address));
+            ivQRCode.setVisibility(View.VISIBLE);
+            ivQRCode.setImageBitmap(QRCodeGen.generateBitmap(address, 300, 300));
+        } catch (Throwable t) {
+            Log.w("SearchActivity", "refreshQRCode failed: " + t);
+        }
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
@@ -708,7 +726,7 @@ public class SearchActivity extends BaseActivity {
                 refreshSearchHistory(title);
                 jumpActivity(FastSearchActivity.class, bundle);
             } else {
-                search(title);
+                startSearchSafely(title);
             }
         }
     }
@@ -746,7 +764,94 @@ public class SearchActivity extends BaseActivity {
         }
     }
 
+    /**
+     * Voice / broadcast cold start can launch SearchActivity before HomeActivity,
+     * which is the only place that normally loads ApiConfig and the spider jar.
+     * Load them first, otherwise the search would see an empty source list.
+     */
+    private void startSearchSafely(final String title) {
+        if (TextUtils.isEmpty(title)) return;
+        showLoading();
+        if (ApiConfig.get().getSourceBeanList() != null && !ApiConfig.get().getSourceBeanList().isEmpty()) {
+            search(title);
+            return;
+        }
+        ApiConfig.get().loadConfig(true, new ApiConfig.LoadConfigCallback() {
+            @Override
+            public void success() {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isFinishing() && !isDestroyed()) ensureJarThenSearch(title);
+                    }
+                });
+            }
+
+            @Override
+            public void retry() {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isFinishing() && !isDestroyed()) search(title);
+                    }
+                });
+            }
+
+            @Override
+            public void error(String msg) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isFinishing() && !isDestroyed()) search(title);
+                    }
+                });
+            }
+        }, this);
+    }
+
+    private void ensureJarThenSearch(final String title) {
+        String spider = ApiConfig.get().getSpider();
+        if (spider == null || spider.isEmpty()) {
+            search(title);
+            return;
+        }
+        ApiConfig.get().loadJar(true, spider, new ApiConfig.LoadConfigCallback() {
+            @Override
+            public void success() {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isFinishing() && !isDestroyed()) search(title);
+                    }
+                });
+            }
+
+            @Override
+            public void retry() {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isFinishing() && !isDestroyed()) search(title);
+                    }
+                });
+            }
+
+            @Override
+            public void error(String msg) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isFinishing() && !isDestroyed()) search(title);
+                    }
+                });
+            }
+        });
+    }
+
     private void search(String title) {
+        // Cold-start voice search may have loaded ApiConfig after initData(),
+        // so refresh the checked-source map against the loaded config first.
+        initCheckedSourcesForSearch();
         cancel();
         SourceProbeManager.get().cancelAll(this);
         SourceProbeManager.get().pauseFor(this, true);
@@ -774,7 +879,7 @@ public class SearchActivity extends BaseActivity {
 
         List<SourceBean> searchRequestList = new ArrayList<>();
 
-        boolean equals = this.sKey.equals("filter__home");
+        boolean equals = "filter__home".equals(this.sKey);
         if (equals) {
             SourceBean home = ApiConfig.get().getHomeSourceBean();
             if (home.isSearchable()) {
@@ -812,7 +917,7 @@ public class SearchActivity extends BaseActivity {
             searchFinished = true;
             if (uiActive) SourceProbeManager.get().pauseFor(this, false);
             Toast.makeText(mContext, getString(R.string.search_site), Toast.LENGTH_SHORT).show();
-            //showEmpty();
+            showEmpty();
             return;
         }
 

@@ -315,6 +315,8 @@ public class FastSearchActivity extends BaseActivity {
 
     private void filterResult(String spName) {
         if (spName == getString(R.string.fs_show_all)) {
+            isFilterMode = false;
+            searchFilterKey = "";
             mGridView.setVisibility(View.VISIBLE);
             mGridViewFilter.setVisibility(View.GONE);
             if (uiActive && !searchRunning) ProbeDotHelper.probeVisible(mGridView, searchAdapter.getData());
@@ -323,8 +325,9 @@ public class FastSearchActivity extends BaseActivity {
         String key = spNames.get(spName);
         if (key == null || key.isEmpty()) return;
 
-        if (searchFilterKey == key) return;
+        if (isFilterMode && key.equals(searchFilterKey)) return;
         searchFilterKey = key;
+        isFilterMode = true;
 
         List<Movie.Video> list = resultVods.get(key);
         if (list == null) return;
@@ -402,17 +405,19 @@ public class FastSearchActivity extends BaseActivity {
         ApiConfig.get().loadConfig(true, new ApiConfig.LoadConfigCallback() {
             @Override
             public void success() {
-                runOnUiThread(() -> ensureJarThenSearch(title));
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) ensureJarThenSearch(title);
+                });
             }
 
             @Override
             public void retry() {
-                runOnUiThread(() -> search(title));
+                runOnUiThread(() -> searchIfAlive(title));
             }
 
             @Override
             public void error(String msg) {
-                runOnUiThread(() -> search(title));
+                runOnUiThread(() -> searchIfAlive(title));
             }
         }, this);
     }
@@ -420,23 +425,23 @@ public class FastSearchActivity extends BaseActivity {
     private void ensureJarThenSearch(final String title) {
         String spider = ApiConfig.get().getSpider();
         if (spider == null || spider.isEmpty()) {
-            search(title);
+            searchIfAlive(title);
             return;
         }
         ApiConfig.get().loadJar(true, spider, new ApiConfig.LoadConfigCallback() {
             @Override
             public void success() {
-                runOnUiThread(() -> search(title));
+                runOnUiThread(() -> searchIfAlive(title));
             }
 
             @Override
             public void retry() {
-                runOnUiThread(() -> search(title));
+                runOnUiThread(() -> searchIfAlive(title));
             }
 
             @Override
             public void error(String msg) {
-                runOnUiThread(() -> search(title));
+                runOnUiThread(() -> searchIfAlive(title));
             }
         });
     }
@@ -470,6 +475,11 @@ public class FastSearchActivity extends BaseActivity {
                 searchWordAdapter.setNewData(data);
             }
         }
+    }
+
+    private void searchIfAlive(String title) {
+        if (isFinishing() || isDestroyed()) return;
+        search(title);
     }
 
     private void search(String title) {
@@ -554,6 +564,7 @@ public class FastSearchActivity extends BaseActivity {
             searchRunning = false;
             searchFinished = true;
             if (uiActive) SourceProbeManager.get().pauseFor(this, false);
+            showEmpty();
         }
         for (String key : siteKey) {
             searchExecutorService.execute(new Runnable() {
@@ -596,6 +607,7 @@ public class FastSearchActivity extends BaseActivity {
 
     private void searchData(AbsXml absXml) {
         String lastSourceKey = "";
+        boolean filterTouched = false;
 
         if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
             List<Movie.Video> data = new ArrayList<>();
@@ -605,6 +617,9 @@ public class FastSearchActivity extends BaseActivity {
                     resultVods.put(video.sourceKey, new ArrayList<Movie.Video>());
                 }
                 resultVods.get(video.sourceKey).add(video);
+                if (isFilterMode && video.sourceKey != null && video.sourceKey.equals(searchFilterKey)) {
+                    filterTouched = true;
+                }
                 if (video.sourceKey != lastSourceKey) {
                     lastSourceKey = this.addWordAdapterIfNeed(video.sourceKey);
                 }
@@ -617,6 +632,13 @@ public class FastSearchActivity extends BaseActivity {
                 if (!isFilterMode)
                     mGridView.setVisibility(View.VISIBLE);
                 searchAdapter.setNewData(data);
+            }
+            // Keep the filtered grid in sync while the aggregated search is still streaming in.
+            if (filterTouched) {
+                List<Movie.Video> filtered = resultVods.get(searchFilterKey);
+                if (filtered != null) {
+                    searchAdapterFilter.setNewData(new ArrayList<>(filtered));
+                }
             }
         }
 

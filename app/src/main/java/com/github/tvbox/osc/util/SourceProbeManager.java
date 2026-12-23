@@ -557,6 +557,8 @@ public class SourceProbeManager {
             if (type == 3) {
                 JSONObject jo = resolvePlayerContent(sb, ln.flag, ln.url);
                 if (jo == null) {
+                    Log.i(TAG, "probe detail " + video.sourceKey + "|" + video.id
+                            + " playerContent=null flag=" + ln.flag);
                     unknown++;
                     continue;
                 }
@@ -576,8 +578,11 @@ public class SourceProbeManager {
                         unknown++;
                     } else {
                         probed++;
+                        String raw = jo.toString();
                         Log.i(TAG, "probe detail " + video.sourceKey + "|" + video.id
-                                + " unplayable target=" + (target == null ? "" : target.substring(0, Math.min(60, target.length()))));
+                                + " unplayable flag=" + ln.flag
+                                + " target=" + (target == null ? "" : target.substring(0, Math.min(60, target.length())))
+                                + " raw=" + raw.substring(0, Math.min(160, raw.length())));
                     }
                     continue;
                 }
@@ -648,8 +653,8 @@ public class SourceProbeManager {
             else unknown++;
         }
         // be conservative: red only when every considered line failed and none was
-        // an unverifiable (parse / unresolved) line
-        int out = (probed > 0 && potential == 0 && probed >= unknown) ? STATE_FAIL : STATE_UNKNOWN;
+        // an unverifiable (parse / unresolved / timed-out) line
+        int out = (probed > 0 && potential == 0 && unknown == 0) ? STATE_FAIL : STATE_UNKNOWN;
         Log.i(TAG, "probe detail " + video.sourceKey + "|" + video.id + " type=" + type + " lines=" + lines.size()
                 + " probed=" + probed + " unknown=" + unknown + " potential=" + potential + " -> " + out);
         return out;
