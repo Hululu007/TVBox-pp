@@ -88,7 +88,7 @@ public class SourceProbeManager {
         void onProbeStatesChanged(List<Movie.Video> changed);
     }
 
-    private static final String TAG = "XiriBridge";
+    private static final String TAG = "VoiceBridge";
     private static final int MAX_CONCURRENT = 3;
     private static final int MAX_PROBES_PER_GENERATION = 600;
     private static final int MAX_URLS_PER_VIDEO = 3;

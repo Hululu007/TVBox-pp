@@ -15,7 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 
 /**
- * 首页快捷按钮配置（对应影视仓 HomeTabBean 列表，Hawk key: home_tab_list）。
+ * 首页快捷按钮配置（Hawk key: home_tab_list）。
  */
 public class HomeTabManager {
     public static final String KEY = "home_tab_list";

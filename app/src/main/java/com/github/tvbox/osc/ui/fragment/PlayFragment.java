@@ -161,7 +161,7 @@ public class PlayFragment extends BaseLazyFragment {
     private List<String> videoSegmentationURL = new ArrayList<>();
 
     // ---- auto change parse / line / site + resolved URL cache ----
-    private static final String ACM_TAG = "XiriBridge";
+    private static final String ACM_TAG = "VoiceBridge";
     private final AutoChangeManager acm = AutoChangeManager.get();
     private String acmSessionKey = "";
     private ParseBean acmCurrentParse = null;

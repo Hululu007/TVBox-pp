@@ -20,7 +20,7 @@ import android.widget.ImageView;
  * re-scan.
  */
 public final class PlayOverlayGuard {
-    private static final String TAG = "XiriBridge";
+    private static final String TAG = "VoiceBridge";
     private static final String BAD_TAG_PREFIX = "aw_danmu";
     private static final String HIDDEN_TAG = "aw_overlay_hidden";
 

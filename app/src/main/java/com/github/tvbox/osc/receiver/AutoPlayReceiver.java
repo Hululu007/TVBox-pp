@@ -31,7 +31,7 @@ import java.util.List;
  *       extras: ok (boolean), message, title, sourceKey, id, episode
  */
 public class AutoPlayReceiver extends BroadcastReceiver {
-    private static final String TAG = "XiriBridge";
+    private static final String TAG = "VoiceBridge";
     public static final String ACTION_AUTO_PLAY = "com.github.tvbox.osc.action.AUTO_PLAY";
     public static final String ACTION_OPEN_AND_PLAY = "com.github.tvbox.osc.action.OPEN_AND_PLAY";
     public static final String ACTION_RESULT = "com.github.tvbox.osc.action.AUTO_PLAY_RESULT";

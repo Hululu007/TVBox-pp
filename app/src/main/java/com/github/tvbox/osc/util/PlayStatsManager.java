@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Untested keys get 0.5 (neutral), so they keep their original order.
  */
 public class PlayStatsManager {
-    private static final String TAG = "XiriBridge";
+    private static final String TAG = "VoiceBridge";
     private static final String STORE_KEY = "play_stats_v1";
     private static final double PRIOR = 1.0;
 

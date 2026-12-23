@@ -3,7 +3,7 @@ package com.github.tvbox.osc.bean;
 import java.io.Serializable;
 
 /**
- * 首页快捷按钮（影视仓 HomeTabBean）。
+ * 首页快捷按钮配置。
  */
 public class HomeTabBean implements Serializable {
     public int drawableId;

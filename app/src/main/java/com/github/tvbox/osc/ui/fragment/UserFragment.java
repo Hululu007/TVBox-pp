@@ -62,7 +62,7 @@ import java.util.List;
 import me.jessyan.autosize.utils.AutoSizeUtils;
 
 /**
- * 影视仓风格首页：顶部快捷按钮（历史/直播/搜索/配置/线路/网盘/收藏/推送/设置）+ 热播/推荐/历史海报墙。
+ * 首页：顶部快捷按钮与热播/推荐/历史海报墙。
  */
 public class UserFragment extends BaseLazyFragment implements View.OnClickListener {
     private LinearLayout homeTabContainer;

@@ -21,8 +21,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Auto fallback manager for playback failures (影视仓 AutoChangeParseManager
- * equivalent) plus a small parsed-URL cache.
+ * Auto fallback manager for playback failures plus a small parsed-URL cache.
  *
  * Fallback order on a playback / parse failure:
  *   1. switch parser (ApiConfig.parseBeanList)
@@ -33,7 +32,7 @@ import java.util.Set;
  * one playback session can never loop forever.
  */
 public class AutoChangeManager {
-    private static final String TAG = "XiriBridge";
+    private static final String TAG = "VoiceBridge";
     private static final String CACHE_PREFIX = "play_url_cache_v2_";
     private static final long CACHE_TTL_MS = 24L * 60L * 60L * 1000L;
     private static final AutoChangeManager INSTANCE = new AutoChangeManager();

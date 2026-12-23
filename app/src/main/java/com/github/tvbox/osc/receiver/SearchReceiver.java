@@ -17,8 +17,9 @@ import org.greenrobot.eventbus.EventBus;
  * Supported actions:
  *   android.content.movie.search.Action  (legacy TVBox voice bridge)
  *   com.github.tvbox.osc.action.SEARCH   (alias)
+ *   com.github.tvbox.osc.action.VOICE_PLAY (search and auto-play top result)
  *
- * Extras: "title" (preferred) or "keyword".
+ * Extras: "title" (preferred) or "keyword"; "autoplay" (boolean, optional).
  *
  * Behaviour: reuse FastSearchActivity (aggregated search page) when it is
  * already alive, otherwise launch it with the keyword. Falls back to the
@@ -28,12 +29,13 @@ import org.greenrobot.eventbus.EventBus;
 public class SearchReceiver extends BroadcastReceiver {
     public static final String action = "android.content.movie.search.Action";
     public static final String actionAlias = "com.github.tvbox.osc.action.SEARCH";
+    public static final String actionVoicePlay = "com.github.tvbox.osc.action.VOICE_PLAY";
 
     @Override
     public void onReceive(Context context, Intent intent) {
         if (intent == null || intent.getAction() == null) return;
         String act = intent.getAction();
-        if (!action.equals(act) && !actionAlias.equals(act)) return;
+        if (!action.equals(act) && !actionAlias.equals(act) && !actionVoicePlay.equals(act)) return;
         if (intent.getExtras() == null) return;
 
         String title = intent.getExtras().getString("title");
@@ -44,6 +46,8 @@ public class SearchReceiver extends BroadcastReceiver {
         title = title.trim();
 
         boolean legacy = intent.getExtras().getBoolean("legacy", false);
+        boolean autoplay = actionVoicePlay.equals(act)
+                || intent.getExtras().getBoolean("autoplay", false);
 
         if (legacy) {
             if (AppManager.getInstance().getActivity(SearchActivity.class) != null) {
@@ -59,11 +63,13 @@ public class SearchReceiver extends BroadcastReceiver {
         }
 
         if (AppManager.getInstance().getActivity(FastSearchActivity.class) != null) {
+            FastSearchActivity.pendingAutoPlay = autoplay;
             AppManager.getInstance().backActivity(FastSearchActivity.class);
             EventBus.getDefault().post(new ServerEvent(ServerEvent.SERVER_SEARCH, title));
         } else {
             Intent newIntent = new Intent(context, FastSearchActivity.class);
             newIntent.putExtra("title", title);
+            newIntent.putExtra("autoplay", autoplay);
             newIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             context.startActivity(newIntent);
         }

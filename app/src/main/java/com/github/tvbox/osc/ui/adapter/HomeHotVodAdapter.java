@@ -18,7 +18,7 @@ import com.orhanobut.hawk.Hawk;
 import java.util.ArrayList;
 
 /**
- * 首页热播/历史卡片（对应影视仓 ou 适配器）。
+ * 首页热播/历史卡片。
  */
 public class HomeHotVodAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHolder> {
 

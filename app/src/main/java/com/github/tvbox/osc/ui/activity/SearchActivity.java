@@ -840,7 +840,7 @@ public class SearchActivity extends BaseActivity {
                 searchAdapter.notifyDataSetChanged();
             }
         } catch (Throwable t) {
-            Log.w("XiriBridge", "SearchActivity sortBySuccessRate fail", t);
+            Log.w("VoiceBridge", "SearchActivity sortBySuccessRate fail", t);
         }
     }
 

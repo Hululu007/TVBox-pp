@@ -84,6 +84,8 @@ public class FastSearchActivity extends BaseActivity {
     private FastSearchAdapter searchAdapterFilter;
     private FastListAdapter spListAdapter;
     private String searchTitle = "";
+    public static volatile boolean pendingAutoPlay = false;
+    private boolean autoPlayOnFinish = false;
     private HashMap<String, String> spNames;
     private boolean isFilterMode = false;
     private String searchFilterKey = "";    // 过滤的key
@@ -368,6 +370,8 @@ public class FastSearchActivity extends BaseActivity {
         Intent intent = getIntent();
         if (intent != null && intent.hasExtra("title")) {
             String title = intent.getStringExtra("title");
+            autoPlayOnFinish = pendingAutoPlay || intent.getBooleanExtra("autoplay", false);
+            pendingAutoPlay = false;
             showLoading();
             search(title);
         }
@@ -377,6 +381,8 @@ public class FastSearchActivity extends BaseActivity {
     public void server(ServerEvent event) {
         if (event.type == ServerEvent.SERVER_SEARCH) {
             String title = (String) event.obj;
+            autoPlayOnFinish = pendingAutoPlay;
+            pendingAutoPlay = false;
             showLoading();
             search(title);
         }
@@ -546,6 +552,17 @@ public class FastSearchActivity extends BaseActivity {
             }
             cancel();
             broadcastSearchResult();
+            if (autoPlayOnFinish) {
+                autoPlayOnFinish = false;
+                if (!searchAdapter.getData().isEmpty()) {
+                    Intent play = new Intent("com.github.tvbox.osc.action.AUTO_PLAY");
+                    play.setPackage(getPackageName());
+                    play.putExtra("title", searchTitle);
+                    play.putExtra("index", 0);
+                    sendBroadcast(play);
+                    Log.i("VoiceBridge", "voice auto play requested for " + searchTitle);
+                }
+            }
             // search finished: release probe concurrency and probe what is on screen
             SourceProbeManager.get().setPaused(false);
             if (!isFilterMode) {
@@ -587,17 +604,15 @@ public class FastSearchActivity extends BaseActivity {
                 PlayStatsManager.sortVideos(searchAdapterFilter.getData());
                 searchAdapterFilter.notifyDataSetChanged();
             }
-            Log.i("XiriBridge", "search sorted by play success rate, size=" + (hasData ? searchAdapter.getData().size() : 0));
+            Log.i("VoiceBridge", "search sorted by play success rate, size=" + (hasData ? searchAdapter.getData().size() : 0));
         } catch (Throwable t) {
-            Log.w("XiriBridge", "sortBySuccessRate fail", t);
+            Log.w("VoiceBridge", "sortBySuccessRate fail", t);
         }
     }
 
     /**
      * Exposes the aggregated search result to external voice assistants
-     * (Xiajie bridge). Writes a JSON file readable by root/adb and sends a
-     * broadcast with the summary, so the assistant can let an LLM pick the
-     * best match without scraping the UI tree.
+     * Exposes the aggregated search result to external voice assistants.
      */
     private void broadcastSearchResult() {
         try {
@@ -628,8 +643,8 @@ public class FastSearchActivity extends BaseActivity {
             File dir = getExternalFilesDir(null);
             if (dir == null) dir = getFilesDir();
             if (!dir.exists()) dir.mkdirs();
-            File out = new File(dir, "xiri_search.json");
-            File tmp = new File(dir, "xiri_search.json.tmp");
+            File out = new File(dir, "voice_search.json");
+            File tmp = new File(dir, "voice_search.json.tmp");
             FileOutputStream fos = new FileOutputStream(tmp);
             OutputStreamWriter w = new OutputStreamWriter(fos, StandardCharsets.UTF_8);
             w.write(json);
@@ -644,9 +659,9 @@ public class FastSearchActivity extends BaseActivity {
             i.putExtra("path", out.getAbsolutePath());
             if (json.length() <= 200000) i.putExtra("json", json);
             sendBroadcast(i);
-            Log.i("XiriBridge", "search result broadcast count=" + list.size() + " path=" + out.getAbsolutePath());
+            Log.i("VoiceBridge", "search result broadcast count=" + list.size() + " path=" + out.getAbsolutePath());
         } catch (Throwable t) {
-            Log.w("XiriBridge", "broadcastSearchResult fail", t);
+            Log.w("VoiceBridge", "broadcastSearchResult fail", t);
         }
     }
 

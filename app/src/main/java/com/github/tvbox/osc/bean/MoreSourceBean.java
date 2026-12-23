@@ -5,7 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 多仓（仓库/线路）条目，对应影视仓的 MoreSourceBean。
+ * 多仓（仓库/线路）条目。
  * 以 JSON 形式保存在 Hawk key {@code api_url_bean} 中。
  */
 public class MoreSourceBean implements Serializable {

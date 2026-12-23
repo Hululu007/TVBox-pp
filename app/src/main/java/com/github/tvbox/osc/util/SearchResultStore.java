@@ -19,11 +19,11 @@ import java.util.List;
 /**
  * In-memory holder for the latest aggregated search results so that the
  * auto-change-site fallback and the voice AUTO_PLAY receiver can pick a
- * candidate without re-searching. Falls back to the xiri_search.json file
+ * candidate without re-searching. Falls back to the voice_search.json file
  * written by FastSearchActivity (useful after process restart).
  */
 public class SearchResultStore {
-    private static final String TAG = "XiriBridge";
+    private static final String TAG = "VoiceBridge";
     private static volatile String title = "";
     private static volatile List<Movie.Video> videos = new ArrayList<>();
 
@@ -57,7 +57,7 @@ public class SearchResultStore {
         if (dir == null) {
             dir = ctx.getFilesDir();
         }
-        return dir == null ? null : new File(dir, "xiri_search.json");
+        return dir == null ? null : new File(dir, "voice_search.json");
     }
 
     public static List<Movie.Video> loadFromFile(Context ctx) {
