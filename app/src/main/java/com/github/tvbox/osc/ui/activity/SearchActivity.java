@@ -194,27 +194,28 @@ public class SearchActivity extends BaseActivity {
         return rootView.getBottom() == r.bottom;
     }
 
-    private List<Runnable> pauseRunnable = null;
+    private volatile boolean searchRunning = false;
+    private volatile boolean searchFinished = false;
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (pauseRunnable != null && pauseRunnable.size() > 0) {
-            allRunCount.set(pauseRunnable.size());
-            if (sourceViewModel != null) {
-                sourceViewModel.initExecutor();
-                for (Runnable runnable : pauseRunnable) {
-                    sourceViewModel.execute(runnable);
-                }
-            }
-            pauseRunnable.clear();
-            pauseRunnable = null;
+    protected void onStart() {
+        super.onStart();
+        SourceProbeManager.get().pauseFor(this, false);
+        if (!searchRunning && searchAdapter != null && Hawk.get(HawkConfig.SEARCH_VIEW, 0) != 0) {
+            ProbeDotHelper.probeVisible(mGridView, searchAdapter.getData());
         }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        SourceProbeManager.get().pauseFor(this, true);
+        SourceProbeManager.get().cancelAll(this);
     }
 
     private void initView() {
         EventBus.getDefault().register(this);
-        SourceProbeManager.get().setListener(probeListener);
+        SourceProbeManager.get().attach(this, probeListener);
         probeListenerBound = true;
         llLayout = findViewById(R.id.llLayout);
         llWord = findViewById(R.id.llWord);
@@ -287,15 +288,7 @@ public class SearchActivity extends BaseActivity {
                 FastClickCheckUtil.check(view);
                 Movie.Video video = searchAdapter.getData().get(position);
                 if (video != null) {
-                    try {
-                        if (sourceViewModel != null) {
-                            pauseRunnable = sourceViewModel.shutdownNow();
-                            JsLoader.stopAll();
-                            sourceViewModel.destroyExecutor();
-                        }
-                    } catch (Throwable th) {
-                        th.printStackTrace();
-                    }
+                    abortSearchForDetail();
                     Bundle bundle = new Bundle();
                     bundle.putString("id", video.id);
                     bundle.putString("sourceKey", video.sourceKey);
@@ -728,10 +721,30 @@ public class SearchActivity extends BaseActivity {
         mCheckSources = SearchHelper.getSourcesForSearch();
     }
 
+    /** Stop the current search round completely before opening detail/play. */
+    private void abortSearchForDetail() {
+        try {
+            cancel();
+            searchRunning = false;
+            searchFinished = true;
+            allRunCount.set(0);
+            if (sourceViewModel != null) {
+                sourceViewModel.shutdownNow();
+                JsLoader.stopAll();
+                sourceViewModel.destroyExecutor();
+            }
+            SourceProbeManager.get().cancelAll(this);
+        } catch (Throwable th) {
+            th.printStackTrace();
+        }
+    }
+
     private void search(String title) {
         cancel();
-        SourceProbeManager.get().cancelAll();
-        SourceProbeManager.get().setPaused(true);
+        SourceProbeManager.get().cancelAll(this);
+        SourceProbeManager.get().pauseFor(this, true);
+        searchRunning = true;
+        searchFinished = false;
         showLoading();
         this.searchTitle = title;
         mGridView.setVisibility(View.GONE);
@@ -784,7 +797,9 @@ public class SearchActivity extends BaseActivity {
             allRunCount.incrementAndGet();
         }
         if (siteKey.size() <= 0) {
-            SourceProbeManager.get().setPaused(false);
+            searchRunning = false;
+            searchFinished = true;
+            SourceProbeManager.get().pauseFor(this, false);
             Toast.makeText(mContext, getString(R.string.search_site), Toast.LENGTH_SHORT).show();
             //showEmpty();
             return;
@@ -819,13 +834,15 @@ public class SearchActivity extends BaseActivity {
         }
 
         int count = allRunCount.decrementAndGet();
-        if (count <= 0) {
+        if (count == 0 && !searchFinished) {
+            searchFinished = true;
+            searchRunning = false;
             sortBySuccessRate();
             if (searchAdapter.getData().size() <= 0) {
                 showEmpty();
             }
             cancel();
-            SourceProbeManager.get().setPaused(false);
+            SourceProbeManager.get().pauseFor(this, false);
             if (Hawk.get(HawkConfig.SEARCH_VIEW, 0) != 0) {
                 ProbeDotHelper.probeVisible(mGridView, searchAdapter.getData());
             }
@@ -836,8 +853,37 @@ public class SearchActivity extends BaseActivity {
     private void sortBySuccessRate() {
         try {
             if (searchAdapter != null && searchAdapter.getData() != null && !searchAdapter.getData().isEmpty()) {
+                final List<Movie.Video> before = new ArrayList<>(searchAdapter.getData());
                 PlayStatsManager.sortVideos(searchAdapter.getData());
-                searchAdapter.notifyDataSetChanged();
+                final List<Movie.Video> after = searchAdapter.getData();
+                DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
+                    @Override
+                    public int getOldListSize() {
+                        return before.size();
+                    }
+
+                    @Override
+                    public int getNewListSize() {
+                        return after.size();
+                    }
+
+                    @Override
+                    public boolean areItemsTheSame(int oldPos, int newPos) {
+                        Movie.Video x = before.get(oldPos);
+                        Movie.Video y = after.get(newPos);
+                        String kx = (x == null || x.sourceKey == null ? "" : x.sourceKey) + "|"
+                                + (x == null || x.id == null ? "" : x.id);
+                        String ky = (y == null || y.sourceKey == null ? "" : y.sourceKey) + "|"
+                                + (y == null || y.id == null ? "" : y.id);
+                        return kx.equals(ky);
+                    }
+
+                    @Override
+                    public boolean areContentsTheSame(int oldPos, int newPos) {
+                        return true;
+                    }
+                }, true);
+                diff.dispatchUpdatesTo(searchAdapter);
             }
         } catch (Throwable t) {
             Log.w("VoiceBridge", "SearchActivity sortBySuccessRate fail", t);
@@ -863,9 +909,7 @@ public class SearchActivity extends BaseActivity {
         }
         if (probeListenerBound) {
             probeListenerBound = false;
-            SourceProbeManager.get().setListener(null);
-            SourceProbeManager.get().setPaused(false);
-            SourceProbeManager.get().cancelAll();
+            SourceProbeManager.get().detach(this);
         }
         EventBus.getDefault().unregister(this);
     }

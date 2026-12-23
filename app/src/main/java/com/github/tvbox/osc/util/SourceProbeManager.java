@@ -21,9 +21,6 @@ import org.json.JSONObject;
 
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
-import java.net.ConnectException;
-import java.net.NoRouteToHostException;
-import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -33,9 +30,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -72,9 +73,10 @@ import okhttp3.ResponseBody;
  *   methods, GET Range: bytes=0-2047 and sniff the first bytes (#EXTM3U,
  *   ftyp, FLV, MKV/WebM, TS sync, RIFF-AVI, RMF). HTML/JSON/images are only
  *   "failed" when the URL itself is clearly a media file (server error page);
- *   otherwise they are "unknown". Network failures / 401 / 404 / 410 / empty
- *   media bodies are "failed". Anything not confidently classifiable stays
- *   "unknown" (gray) - red is reserved for confident failures.
+ *   otherwise they are "unknown". Only hard 401 / 404 / 410 and clearly bad
+ *   content on a direct media URL are "failed". Network / DNS / SSL / timeout /
+ *   403 / 405 / 429 / 5xx are "unknown" (gray) - red is reserved for confident
+ *   failures, and UNKNOWN is never cached.
  *
  * States: UNKNOWN / LOADING -> gray dot, OK -> green, FAIL -> red.
  */
@@ -89,11 +91,13 @@ public class SourceProbeManager {
     }
 
     private static final String TAG = "VoiceBridge";
-    private static final int MAX_CONCURRENT = 3;
-    private static final int MAX_PROBES_PER_GENERATION = 600;
-    private static final int MAX_URLS_PER_VIDEO = 3;
+    private static final int MAX_CONCURRENT = 2;
+    private static final int MAX_PROBES_PER_GENERATION = 200;
+    private static final int MAX_URLS_PER_VIDEO = 2;
     private static final int SNIFF_BYTES = 2048;
     private static final long CACHE_TTL_MS = 10 * 60 * 1000L;
+    private static final long FAIL_CACHE_TTL_MS = 75 * 1000L;
+    private static final long SOURCE_COOLDOWN_MS = 60 * 1000L;
     private static final int CACHE_MAX = 1000;
     private static final long DETAIL_TIMEOUT_SECONDS = 6;
     private static final long PLAY_TIMEOUT_SECONDS = 5;
@@ -117,14 +121,26 @@ public class SourceProbeManager {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService pool = Executors.newFixedThreadPool(MAX_CONCURRENT);
-    private final ExecutorService detailExecutor = Executors.newCachedThreadPool();
+    private final ExecutorService detailExecutor = new ThreadPoolExecutor(
+            0, 2, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>(),
+            new ThreadFactory() {
+                @Override
+                public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "probe-detail");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
     private final AtomicInteger generation = new AtomicInteger(0);
     private final AtomicInteger submitted = new AtomicInteger(0);
     private final List<Call> runningCalls = new ArrayList<>();
     private final Map<String, List<Movie.Video>> resolving = new HashMap<>();
     private final Map<String, List<WeakReference<Movie.Video>>> trackedVideos = new HashMap<>();
-    private final Map<String, String> extendCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, String> extendCache = new ConcurrentHashMap<>();
+    private final Set<String> activeDeepSources = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private final Map<String, Long> sourceCooldown = new ConcurrentHashMap<>();
     private final Set<Movie.Video> changedBuffer = Collections.newSetFromMap(new IdentityHashMap<Movie.Video, Boolean>());
+    private volatile Object owner;
     private volatile Listener listener;
     private volatile boolean paused = false;
     private boolean flushScheduled = false;
@@ -171,29 +187,55 @@ public class SourceProbeManager {
     private SourceProbeManager() {
     }
 
-    public void setListener(Listener l) {
+    /**
+     * Bind this singleton to the currently active search page. Only the owner
+     * may pause, cancel or receive state updates, so two search pages cannot
+     * clobber each other's listener / probes.
+     */
+    public synchronized void attach(Object ownerToken, Listener l) {
+        if (ownerToken == null || (owner != null && owner != ownerToken)) return;
+        owner = ownerToken;
         listener = l;
     }
 
+    public synchronized void detach(Object ownerToken) {
+        if (ownerToken == null || owner != ownerToken) return;
+        owner = null;
+        listener = null;
+        paused = false;
+        cancelAllInternal();
+    }
+
     /** Pause probing while the search itself is still running (no contention). */
-    public void setPaused(boolean p) {
+    public synchronized void pauseFor(Object ownerToken, boolean p) {
+        if (ownerToken == null || owner != ownerToken) return;
         paused = p;
     }
 
-    public boolean isPaused() {
-        return paused;
+    /** Abort queued/running probes for a new search, resetting stuck LOADING dots. */
+    public void cancelAll(Object ownerToken) {
+        if (ownerToken == null || owner != ownerToken) return;
+        cancelAllInternal();
     }
 
-    /** Abort queued/running probes (a new search is starting). */
-    public void cancelAll() {
+    private void cancelAllInternal() {
         generation.incrementAndGet();
         submitted.set(0);
+        List<Movie.Video> loadingToReset = new ArrayList<>();
+        synchronized (trackedVideos) {
+            for (List<WeakReference<Movie.Video>> refs : trackedVideos.values()) {
+                if (refs == null) continue;
+                for (WeakReference<Movie.Video> wr : refs) {
+                    Movie.Video v = wr == null ? null : wr.get();
+                    if (v != null && v.probeState == STATE_LOADING) loadingToReset.add(v);
+                }
+            }
+            trackedVideos.clear();
+        }
         synchronized (resolving) {
             resolving.clear();
         }
-        synchronized (trackedVideos) {
-            trackedVideos.clear();
-        }
+        activeDeepSources.clear();
         synchronized (changedBuffer) {
             changedBuffer.clear();
         }
@@ -205,6 +247,11 @@ public class SourceProbeManager {
                 }
             }
             runningCalls.clear();
+        }
+        // Resetting LOADING must happen after changedBuffer.clear() so the UI
+        // receives the revert to gray instead of staying stuck on LOADING.
+        for (Movie.Video v : loadingToReset) {
+            applyState(v, STATE_UNKNOWN);
         }
     }
 
@@ -249,6 +296,7 @@ public class SourceProbeManager {
     public void probe(final Movie.Video video) {
         if (video == null) return;
         try {
+            if (paused) return;
             trackVideo(video);
             if (!TextUtils.isEmpty(video.sourceKey) && !TextUtils.isEmpty(video.id)) {
                 Integer known = getDetailCached(video.sourceKey + "|" + video.id);
@@ -257,7 +305,6 @@ public class SourceProbeManager {
                     return;
                 }
             }
-            if (paused) return;
             final List<String> urls = pickProbeUrls(video);
             if (!urls.isEmpty() && canProbeDirect(video, urls)) {
                 probeMediaUrls(video, urls);
@@ -361,11 +408,26 @@ public class SourceProbeManager {
 
     // ------------------------------------------------------------------ detail-resolved probe
 
+    private boolean isSourceCooling(String sourceKey) {
+        if (TextUtils.isEmpty(sourceKey)) return false;
+        Long until = sourceCooldown.get(sourceKey);
+        return until != null && System.currentTimeMillis() < until;
+    }
+
+    private void markSourceTimeout(String sourceKey) {
+        if (TextUtils.isEmpty(sourceKey)) return;
+        sourceCooldown.put(sourceKey, System.currentTimeMillis() + SOURCE_COOLDOWN_MS);
+    }
+
     private void probeViaDetail(final Movie.Video video) {
         if (TextUtils.isEmpty(video.sourceKey) || TextUtils.isEmpty(video.id)) {
             return;
         }
-        final String key = video.sourceKey + "|" + video.id;
+        final String sourceKey = video.sourceKey;
+        // A source with a single-threaded JS executor must not accumulate deep
+        // probes; if it already timed out, give it a cooling-off window.
+        if (isSourceCooling(sourceKey)) return;
+        final String key = sourceKey + "|" + video.id;
         Integer cached = getDetailCached(key);
         if (cached != null) {
             applyState(video, cached);
@@ -379,6 +441,7 @@ public class SourceProbeManager {
                 return;
             }
             if (submitted.get() >= MAX_PROBES_PER_GENERATION) return;
+            if (!activeDeepSources.add(sourceKey)) return;
             watchers = new ArrayList<>();
             watchers.add(video);
             resolving.put(key, watchers);
@@ -416,6 +479,8 @@ public class SourceProbeManager {
         synchronized (resolving) {
             watchers = resolving.remove(key);
         }
+        int sep = key.indexOf('|');
+        if (sep > 0) activeDeepSources.remove(key.substring(0, sep));
         if (gen != generation.get()) return;
         putDetailCached(key, result);
         final List<Movie.Video> list = watchers;
@@ -627,6 +692,7 @@ public class SourceProbeManager {
                     fut.cancel(true);
                 } catch (Throwable ignored) {
                 }
+                markSourceTimeout(sb.getKey());
                 return null;
             } catch (Throwable t) {
                 return null;
@@ -725,6 +791,7 @@ public class SourceProbeManager {
                         f.cancel(true);
                     } catch (Throwable ignored) {
                     }
+                    markSourceTimeout(sb.getKey());
                     return null;
                 } catch (Throwable t) {
                     return null;
@@ -1013,7 +1080,8 @@ public class SourceProbeManager {
     private synchronized Integer getCached(String key) {
         long[] v = cache.get(key);
         if (v == null) return null;
-        if (System.currentTimeMillis() - v[1] > CACHE_TTL_MS) {
+        long ttl = v.length > 2 ? v[2] : CACHE_TTL_MS;
+        if (System.currentTimeMillis() - v[1] > ttl) {
             cache.remove(key);
             return null;
         }
@@ -1021,23 +1089,22 @@ public class SourceProbeManager {
     }
 
     private synchronized void putCached(String key, int state) {
-        if (state != STATE_OK && state != STATE_FAIL) return;
-        cache.put(key, new long[]{state, System.currentTimeMillis()});
+        // UNKNOWN / LOADING must never be cached: a transient timeout or CDN
+        // block would otherwise freeze the card as gray (or red) for 10 minutes.
+        long ttl = state == STATE_OK ? CACHE_TTL_MS : (state == STATE_FAIL ? FAIL_CACHE_TTL_MS : 0L);
+        if (ttl <= 0L) {
+            cache.remove(key);
+            return;
+        }
+        cache.put(key, new long[]{state, System.currentTimeMillis(), ttl});
     }
 
     private synchronized Integer getDetailCached(String key) {
-        long[] v = cache.get("detail:" + key);
-        if (v == null) return null;
-        if (System.currentTimeMillis() - v[1] > CACHE_TTL_MS) {
-            cache.remove("detail:" + key);
-            return null;
-        }
-        return (int) v[0];
+        return getCached("detail:" + key);
     }
 
     private synchronized void putDetailCached(String key, int state) {
-        if (state < STATE_UNKNOWN || state > STATE_FAIL) return;
-        cache.put("detail:" + key, new long[]{state, System.currentTimeMillis()});
+        putCached("detail:" + key, state);
     }
 
     // ------------------------------------------------------------------ network probe
@@ -1083,7 +1150,7 @@ public class SourceProbeManager {
             Response resp = null;
             try {
                 resp = call.execute();
-                if (resp == null) return STATE_FAIL;
+                if (resp == null) return STATE_UNKNOWN;
                 int code = resp.code();
                 String ct = lower(resp.header("Content-Type"));
                 long len = -1;
@@ -1093,7 +1160,7 @@ public class SourceProbeManager {
                 }
                 if (code == 200 || code == 206) {
                     if (isMediaContentType(ct)) {
-                        return len == 0 ? STATE_FAIL : STATE_OK;
+                        return len == 0 ? STATE_UNKNOWN : STATE_OK;
                     }
                     if (ct.contains("text/html") || ct.contains("application/json")
                             || ct.contains("text/xml") || ct.contains("application/xml")) {
@@ -1120,14 +1187,11 @@ public class SourceProbeManager {
                 }
             }
         } catch (Throwable t) {
-            if (t instanceof UnknownHostException || t instanceof ConnectException
-                    || t instanceof NoRouteToHostException) {
-                return STATE_FAIL;
-            }
+            // DNS / connection / SSL / read timeouts are transient: never mark red.
             // some servers just drop HEAD connections: verify with a tiny GET
             inconclusive = true;
         }
-        return inconclusive ? rangeGetProbe(url, headers, direct) : STATE_FAIL;
+        return inconclusive ? rangeGetProbe(url, headers, direct) : STATE_UNKNOWN;
     }
 
     private int rangeGetProbe(String url, Map<String, String> headers, boolean direct) {
@@ -1150,11 +1214,15 @@ public class SourceProbeManager {
             call = client.newCall(req);
             track(call);
             resp = call.execute();
-            if (resp == null) return STATE_FAIL;
+            if (resp == null) return STATE_UNKNOWN;
             int code = resp.code();
             String ct = lower(resp.header("Content-Type"));
             if (code == 416) return useRange ? RETRY_WITHOUT_RANGE : STATE_UNKNOWN;
-            if (code != 200 && code != 206) return STATE_FAIL;
+            // 403 / 405 / 429 / 5xx / timeouts are inconclusive (anti-leech or
+            // transient), not confident failures. Only hard 404/410/401 are red.
+            if (code != 200 && code != 206) {
+                return (code == 404 || code == 410 || code == 401) ? STATE_FAIL : STATE_UNKNOWN;
+            }
             byte[] buf = new byte[SNIFF_BYTES];
             int n = 0;
             ResponseBody body = resp.body();
@@ -1175,7 +1243,7 @@ public class SourceProbeManager {
             }
             return evaluateContent(code, ct, url, buf, n, direct);
         } catch (Throwable t) {
-            return STATE_FAIL;
+            return STATE_UNKNOWN;
         } finally {
             if (call != null) untrack(call);
             if (resp != null) {
@@ -1188,7 +1256,9 @@ public class SourceProbeManager {
     }
 
     private int evaluateContent(int code, String ct, String url, byte[] b, int n, boolean direct) {
-        if (code != 200 && code != 206) return STATE_FAIL;
+        if (code != 200 && code != 206) {
+            return (code == 404 || code == 410 || code == 401) ? STATE_FAIL : STATE_UNKNOWN;
+        }
         boolean mediaUrl = isMediaExt(url);
         if (n <= 0) {
             return isMediaContentType(ct) ? STATE_OK : STATE_UNKNOWN;
@@ -1275,8 +1345,9 @@ public class SourceProbeManager {
         if (n >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F') return true;
         // RMVB / RM
         if (n >= 4 && b[0] == '.' && b[1] == 'R' && b[2] == 'M' && b[3] == 'F') return true;
-        // MPEG-TS sync byte
-        if (n >= 1 && (b[0] & 0xFF) == 0x47) return true;
+        // MPEG-TS sync byte repeats every 188 bytes; a single 0x47 ('G') is
+        // not enough (plain text starting with G would be misread as TS).
+        if (n >= 188 && (b[0] & 0xFF) == 0x47 && (b[188] & 0xFF) == 0x47) return true;
         return false;
     }
 }

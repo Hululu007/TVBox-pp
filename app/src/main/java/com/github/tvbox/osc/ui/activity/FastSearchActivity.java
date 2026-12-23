@@ -13,6 +13,7 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.lifecycle.ViewModelProvider;
+import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.chad.library.adapter.base.BaseQuickAdapter;
@@ -146,25 +147,26 @@ public class FastSearchActivity extends BaseActivity {
         initData();
     }
 
-    private List<Runnable> pauseRunnable = null;
+    private volatile boolean searchRunning = false;
+    private volatile boolean searchFinished = false;
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (pauseRunnable != null && pauseRunnable.size() > 0) {
-            searchExecutorService = Executors.newFixedThreadPool(5);
-            allRunCount.set(pauseRunnable.size());
-            for (Runnable runnable : pauseRunnable) {
-                searchExecutorService.execute(runnable);
-            }
-            pauseRunnable.clear();
-            pauseRunnable = null;
-        }
+    protected void onStart() {
+        super.onStart();
+        SourceProbeManager.get().pauseFor(this, false);
+        if (!searchRunning) probeVisibleCards();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        SourceProbeManager.get().pauseFor(this, true);
+        SourceProbeManager.get().cancelAll(this);
     }
 
     private void initView() {
         EventBus.getDefault().register(this);
-        SourceProbeManager.get().setListener(probeListener);
+        SourceProbeManager.get().attach(this, probeListener);
         probeListenerBound = true;
         llLayout = findViewById(R.id.llLayout);
         mSearchTitle = findViewById(R.id.mSearchTitle);
@@ -239,15 +241,7 @@ public class FastSearchActivity extends BaseActivity {
                 FastClickCheckUtil.check(view);
                 Movie.Video video = searchAdapter.getData().get(position);
                 if (video != null) {
-                    try {
-                        if (searchExecutorService != null) {
-                            pauseRunnable = searchExecutorService.shutdownNow();
-                            searchExecutorService = null;
-                            JsLoader.stopAll();
-                        }
-                    } catch (Throwable th) {
-                        th.printStackTrace();
-                    }
+                    abortSearchForDetail();
                     Bundle bundle = new Bundle();
                     bundle.putString("id", video.id);
                     bundle.putString("sourceKey", video.sourceKey);
@@ -265,15 +259,7 @@ public class FastSearchActivity extends BaseActivity {
                 FastClickCheckUtil.check(view);
                 Movie.Video video = searchAdapterFilter.getData().get(position);
                 if (video != null) {
-                    try {
-                        if (searchExecutorService != null) {
-                            pauseRunnable = searchExecutorService.shutdownNow();
-                            searchExecutorService = null;
-                            JsLoader.stopAll();
-                        }
-                    } catch (Throwable th) {
-                        th.printStackTrace();
-                    }
+                    abortSearchForDetail();
                     Bundle bundle = new Bundle();
                     bundle.putString("id", video.id);
                     bundle.putString("sourceKey", video.sourceKey);
@@ -301,6 +287,24 @@ public class FastSearchActivity extends BaseActivity {
 
     private void initViewModel() {
         sourceViewModel = new ViewModelProvider(this).get(SourceViewModel.class);
+    }
+
+    /** Stop the current search round completely before opening detail/play. */
+    private void abortSearchForDetail() {
+        try {
+            cancel();
+            searchRunning = false;
+            searchFinished = true;
+            allRunCount.set(0);
+            if (searchExecutorService != null) {
+                searchExecutorService.shutdownNow();
+                searchExecutorService = null;
+                JsLoader.stopAll();
+            }
+            SourceProbeManager.get().cancelAll(this);
+        } catch (Throwable th) {
+            th.printStackTrace();
+        }
     }
 
     private void filterResult(String spName) {
@@ -462,8 +466,10 @@ public class FastSearchActivity extends BaseActivity {
         // so refresh the checked-source map against the loaded config before searching.
         initCheckedSourcesForSearch();
         cancel();
-        SourceProbeManager.get().cancelAll();
-        SourceProbeManager.get().setPaused(true);
+        SourceProbeManager.get().cancelAll(this);
+        SourceProbeManager.get().pauseFor(this, true);
+        searchRunning = true;
+        searchFinished = false;
         showLoading();
         this.searchTitle = title;
         fenci();
@@ -530,6 +536,11 @@ public class FastSearchActivity extends BaseActivity {
             allRunCount.incrementAndGet();
         }
 
+        if (siteKey.isEmpty()) {
+            searchRunning = false;
+            searchFinished = true;
+            SourceProbeManager.get().pauseFor(this, false);
+        }
         for (String key : siteKey) {
             searchExecutorService.execute(new Runnable() {
                 @Override
@@ -596,7 +607,9 @@ public class FastSearchActivity extends BaseActivity {
         }
 
         int count = allRunCount.decrementAndGet();
-        if (count <= 0) {
+        if (count == 0 && !searchFinished) {
+            searchFinished = true;
+            searchRunning = false;
             sortBySuccessRate();
             if (searchAdapter.getData().size() <= 0) {
                 showEmpty();
@@ -615,7 +628,7 @@ public class FastSearchActivity extends BaseActivity {
                 }
             }
             // search finished: release probe concurrency and probe what is on screen
-            SourceProbeManager.get().setPaused(false);
+            SourceProbeManager.get().pauseFor(this, false);
             if (!isFilterMode) {
                 ProbeDotHelper.probeVisible(mGridView, searchAdapter.getData());
             } else {
@@ -635,10 +648,45 @@ public class FastSearchActivity extends BaseActivity {
         }
     }
 
+    private static String videoKey(Movie.Video v) {
+        if (v == null) return "";
+        return (v.sourceKey == null ? "" : v.sourceKey) + "|" + (v.id == null ? "" : v.id);
+    }
+
+    /** Emit move-only updates so ViewHolders and poster images are not rebound. */
+    private static void sortWithDiff(final BaseQuickAdapter adapter, List<Movie.Video> before) {
+        if (adapter == null) return;
+        final List<Movie.Video> after = adapter.getData();
+        if (after == null || after.isEmpty()) return;
+        DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
+            @Override
+            public int getOldListSize() {
+                return before.size();
+            }
+
+            @Override
+            public int getNewListSize() {
+                return after.size();
+            }
+
+            @Override
+            public boolean areItemsTheSame(int oldPos, int newPos) {
+                return videoKey(before.get(oldPos)).equals(videoKey(after.get(newPos)));
+            }
+
+            @Override
+            public boolean areContentsTheSame(int oldPos, int newPos) {
+                return true;
+            }
+        }, true);
+        diff.dispatchUpdatesTo(adapter);
+    }
+
     /** Rank candidates by playback success rate (highest first); ties keep original order. */
     private void sortBySuccessRate() {
         try {
             boolean hasData = searchAdapter != null && searchAdapter.getData() != null && !searchAdapter.getData().isEmpty();
+            List<Movie.Video> before = hasData ? new ArrayList<>(searchAdapter.getData()) : null;
             if (hasData) {
                 PlayStatsManager.sortVideos(searchAdapter.getData());
             }
@@ -648,12 +696,13 @@ public class FastSearchActivity extends BaseActivity {
                 }
             }
             if (hasData) {
-                searchAdapter.notifyDataSetChanged();
+                sortWithDiff(searchAdapter, before);
             }
             if (isFilterMode && searchAdapterFilter != null && searchAdapterFilter.getData() != null
                     && !searchAdapterFilter.getData().isEmpty()) {
+                List<Movie.Video> beforeFilter = new ArrayList<>(searchAdapterFilter.getData());
                 PlayStatsManager.sortVideos(searchAdapterFilter.getData());
-                searchAdapterFilter.notifyDataSetChanged();
+                sortWithDiff(searchAdapterFilter, beforeFilter);
             }
             Log.i("VoiceBridge", "search sorted by play success rate, size=" + (hasData ? searchAdapter.getData().size() : 0));
         } catch (Throwable t) {
@@ -735,9 +784,7 @@ public class FastSearchActivity extends BaseActivity {
         }
         if (probeListenerBound) {
             probeListenerBound = false;
-            SourceProbeManager.get().setListener(null);
-            SourceProbeManager.get().setPaused(false);
-            SourceProbeManager.get().cancelAll();
+            SourceProbeManager.get().detach(this);
         }
         EventBus.getDefault().unregister(this);
     }

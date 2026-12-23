@@ -31,14 +31,10 @@ public final class ProbeDotHelper {
     private ProbeDotHelper() {
     }
 
-    /** Update an existing dot: reuse the GradientDrawable and only change its color. */
+    /** Recolor the always-present dot in place; never change visibility or layout. */
     public static void bind(View dot, Movie.Video item) {
         if (dot == null || item == null) return;
         int state = item.probeState;
-        if (state == SourceProbeManager.STATE_UNKNOWN) {
-            if (dot.getVisibility() != View.INVISIBLE) dot.setVisibility(View.INVISIBLE);
-            return;
-        }
         int color;
         if (state == SourceProbeManager.STATE_OK) {
             color = COLOR_OK;
@@ -48,16 +44,20 @@ public final class ProbeDotHelper {
             color = COLOR_LOADING;
         }
         Drawable bg = dot.getBackground();
-        if (bg instanceof GradientDrawable) {
-            ((GradientDrawable) bg).setColor(color);
-        } else {
+        if (bg == null) {
             GradientDrawable gd = new GradientDrawable();
             gd.setShape(GradientDrawable.OVAL);
             gd.setColor(color);
             gd.setStroke(2, 0xCCFFFFFF);
             dot.setBackground(gd);
+            return;
         }
-        if (dot.getVisibility() != View.VISIBLE) dot.setVisibility(View.VISIBLE);
+        // XML backgrounds share a ConstantState across cards; mutate() is required
+        // so recoloring one dot does not recolor every dot on screen.
+        bg.mutate();
+        if (bg instanceof GradientDrawable) {
+            ((GradientDrawable) bg).setColor(color);
+        }
     }
 
     /**
@@ -75,19 +75,23 @@ public final class ProbeDotHelper {
                 SourceProbeManager.get().probe(item);
                 return;
             }
-            dot.setTag(R.id.vProbeDot, item);
-            dot.postDelayed(new Runnable() {
+            Runnable prev = (Runnable) dot.getTag(R.id.vProbeDot);
+            if (prev != null) dot.removeCallbacks(prev);
+            final Runnable[] task = new Runnable[1];
+            task[0] = new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        if (dot.getTag(R.id.vProbeDot) == item && dot.isAttachedToWindow()
+                        if (dot.getTag(R.id.vProbeDot) == task[0] && dot.isAttachedToWindow()
                                 && item.probeState == SourceProbeManager.STATE_UNKNOWN) {
                             SourceProbeManager.get().probe(item);
                         }
                     } catch (Throwable ignored) {
                     }
                 }
-            }, SETTLE_DELAY_MS);
+            };
+            dot.setTag(R.id.vProbeDot, task[0]);
+            dot.postDelayed(task[0], SETTLE_DELAY_MS);
         } catch (Throwable ignored) {
         }
     }
