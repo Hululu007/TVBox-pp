@@ -122,7 +122,7 @@ public class SourceProbeManager {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService pool = Executors.newFixedThreadPool(MAX_CONCURRENT);
     private final ExecutorService detailExecutor = new ThreadPoolExecutor(
-            0, 2, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>(),
+            2, 2, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>(),
             new ThreadFactory() {
                 @Override
                 public Thread newThread(Runnable r) {
@@ -130,15 +130,17 @@ public class SourceProbeManager {
                     t.setDaemon(true);
                     return t;
                 }
-            });
+            }) {{
+        allowCoreThreadTimeOut(true);
+    }};
     private final AtomicInteger generation = new AtomicInteger(0);
     private final AtomicInteger submitted = new AtomicInteger(0);
     private final List<Call> runningCalls = new ArrayList<>();
     private final Map<String, List<Movie.Video>> resolving = new HashMap<>();
     private final Map<String, List<WeakReference<Movie.Video>>> trackedVideos = new HashMap<>();
     private final Map<String, String> extendCache = new ConcurrentHashMap<>();
-    private final Set<String> activeDeepSources = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
     private final Map<String, Long> sourceCooldown = new ConcurrentHashMap<>();
+    private final Set<String> probeRecordedSources = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
     private final Set<Movie.Video> changedBuffer = Collections.newSetFromMap(new IdentityHashMap<Movie.Video, Boolean>());
     private volatile Object owner;
     private volatile Listener listener;
@@ -193,7 +195,11 @@ public class SourceProbeManager {
      * clobber each other's listener / probes.
      */
     public synchronized void attach(Object ownerToken, Listener l) {
-        if (ownerToken == null || (owner != null && owner != ownerToken)) return;
+        if (ownerToken == null) return;
+        if (owner != null && owner != ownerToken) {
+            // A newer search page takes over: stop the previous page's probes.
+            cancelAllInternal();
+        }
         owner = ownerToken;
         listener = l;
     }
@@ -206,10 +212,18 @@ public class SourceProbeManager {
         cancelAllInternal();
     }
 
+    public synchronized boolean isOwner(Object ownerToken) {
+        return ownerToken != null && owner == ownerToken;
+    }
+
     /** Pause probing while the search itself is still running (no contention). */
     public synchronized void pauseFor(Object ownerToken, boolean p) {
         if (ownerToken == null || owner != ownerToken) return;
         paused = p;
+    }
+
+    public boolean isPaused() {
+        return paused;
     }
 
     /** Abort queued/running probes for a new search, resetting stuck LOADING dots. */
@@ -235,7 +249,8 @@ public class SourceProbeManager {
         synchronized (resolving) {
             resolving.clear();
         }
-        activeDeepSources.clear();
+        sourceCooldown.clear();
+        probeRecordedSources.clear();
         synchronized (changedBuffer) {
             changedBuffer.clear();
         }
@@ -296,7 +311,6 @@ public class SourceProbeManager {
     public void probe(final Movie.Video video) {
         if (video == null) return;
         try {
-            if (paused) return;
             trackVideo(video);
             if (!TextUtils.isEmpty(video.sourceKey) && !TextUtils.isEmpty(video.id)) {
                 Integer known = getDetailCached(video.sourceKey + "|" + video.id);
@@ -305,6 +319,7 @@ public class SourceProbeManager {
                     return;
                 }
             }
+            if (paused) return;
             final List<String> urls = pickProbeUrls(video);
             if (!urls.isEmpty() && canProbeDirect(video, urls)) {
                 probeMediaUrls(video, urls);
@@ -395,6 +410,7 @@ public class SourceProbeManager {
                 }
                 final int finalResult = result;
                 if (gen != generation.get()) return;
+                recordProbeResult(video.sourceKey, finalResult);
                 main.post(new Runnable() {
                     @Override
                     public void run() {
@@ -441,7 +457,6 @@ public class SourceProbeManager {
                 return;
             }
             if (submitted.get() >= MAX_PROBES_PER_GENERATION) return;
-            if (!activeDeepSources.add(sourceKey)) return;
             watchers = new ArrayList<>();
             watchers.add(video);
             resolving.put(key, watchers);
@@ -479,10 +494,10 @@ public class SourceProbeManager {
         synchronized (resolving) {
             watchers = resolving.remove(key);
         }
-        int sep = key.indexOf('|');
-        if (sep > 0) activeDeepSources.remove(key.substring(0, sep));
         if (gen != generation.get()) return;
         putDetailCached(key, result);
+        int sep = key.indexOf('|');
+        if (sep > 0) recordProbeResult(key.substring(0, sep), result);
         final List<Movie.Video> list = watchers;
         final int finalResult = result;
         main.post(new Runnable() {
@@ -496,6 +511,18 @@ public class SourceProbeManager {
                 }
             }
         });
+    }
+
+    /**
+     * Feed a definitive probe result (OK / FAIL, never UNKNOWN) into the
+     * persistent source ranking, at most once per source per search round so
+     * ten visible cards from one source do not skew the score.
+     */
+    private void recordProbeResult(String sourceKey, int result) {
+        if (TextUtils.isEmpty(sourceKey)) return;
+        if (result != STATE_OK && result != STATE_FAIL) return;
+        if (!probeRecordedSources.add(sourceKey)) return;
+        PlayStatsManager.recordProbe(sourceKey, result == STATE_OK);
     }
 
     private int resolveAndProbeDetail(Movie.Video video, int gen) {

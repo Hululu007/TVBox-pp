@@ -196,19 +196,26 @@ public class SearchActivity extends BaseActivity {
 
     private volatile boolean searchRunning = false;
     private volatile boolean searchFinished = false;
+    private volatile boolean uiActive = false;
 
     @Override
     protected void onStart() {
         super.onStart();
-        SourceProbeManager.get().pauseFor(this, false);
-        if (!searchRunning && searchAdapter != null && Hawk.get(HawkConfig.SEARCH_VIEW, 0) != 0) {
-            ProbeDotHelper.probeVisible(mGridView, searchAdapter.getData());
+        uiActive = true;
+        // Re-take ownership when coming back from detail/another search page.
+        SourceProbeManager.get().attach(this, probeListener);
+        if (!searchRunning) {
+            SourceProbeManager.get().pauseFor(this, false);
+            if (searchAdapter != null && Hawk.get(HawkConfig.SEARCH_VIEW, 0) != 0) {
+                ProbeDotHelper.probeVisible(mGridView, searchAdapter.getData());
+            }
         }
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        uiActive = false;
         SourceProbeManager.get().pauseFor(this, true);
         SourceProbeManager.get().cancelAll(this);
     }
@@ -775,19 +782,23 @@ public class SearchActivity extends BaseActivity {
             } else {
                 Toast.makeText(mContext, "当前源不支持搜索,自动切换到全局搜索", Toast.LENGTH_SHORT).show();
                 searchRequestList.addAll(ApiConfig.get().getSourceBeanList());
+                PlayStatsManager.sortSources(searchRequestList);
             }
         } else if (TextUtils.isEmpty(sKey) || ApiConfig.get().getSource(sKey) == null) {
             searchRequestList.addAll(ApiConfig.get().getSourceBeanList());
             SourceBean home = ApiConfig.get().getHomeSourceBean();
             searchRequestList.remove(home);
-            searchRequestList.add(0, home);
+            // Start with the sources that played / probed best in previous runs;
+            // untested sources keep their configured order (stable sort, score 0.5).
+            PlayStatsManager.sortSources(searchRequestList);
+            if (home != null) searchRequestList.add(0, home);
         } else {
             searchRequestList.add(ApiConfig.get().getSource(sKey));
         }
 
         ArrayList<String> siteKey = new ArrayList<>();
         for (SourceBean bean : searchRequestList) {
-            if (!bean.isSearchable()) {
+            if (bean == null || !bean.isSearchable()) {
                 continue;
             }
             if (!equals && mCheckSources != null && !mCheckSources.containsKey(bean.getKey())) {
@@ -799,7 +810,7 @@ public class SearchActivity extends BaseActivity {
         if (siteKey.size() <= 0) {
             searchRunning = false;
             searchFinished = true;
-            SourceProbeManager.get().pauseFor(this, false);
+            if (uiActive) SourceProbeManager.get().pauseFor(this, false);
             Toast.makeText(mContext, getString(R.string.search_site), Toast.LENGTH_SHORT).show();
             //showEmpty();
             return;
@@ -837,56 +848,16 @@ public class SearchActivity extends BaseActivity {
         if (count == 0 && !searchFinished) {
             searchFinished = true;
             searchRunning = false;
-            sortBySuccessRate();
             if (searchAdapter.getData().size() <= 0) {
                 showEmpty();
             }
             cancel();
-            SourceProbeManager.get().pauseFor(this, false);
-            if (Hawk.get(HawkConfig.SEARCH_VIEW, 0) != 0) {
-                ProbeDotHelper.probeVisible(mGridView, searchAdapter.getData());
+            if (uiActive) {
+                SourceProbeManager.get().pauseFor(this, false);
+                if (Hawk.get(HawkConfig.SEARCH_VIEW, 0) != 0) {
+                    ProbeDotHelper.probeVisible(mGridView, searchAdapter.getData());
+                }
             }
-        }
-    }
-
-    /** Rank candidates by playback success rate (highest first); ties keep original order. */
-    private void sortBySuccessRate() {
-        try {
-            if (searchAdapter != null && searchAdapter.getData() != null && !searchAdapter.getData().isEmpty()) {
-                final List<Movie.Video> before = new ArrayList<>(searchAdapter.getData());
-                PlayStatsManager.sortVideos(searchAdapter.getData());
-                final List<Movie.Video> after = searchAdapter.getData();
-                DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
-                    @Override
-                    public int getOldListSize() {
-                        return before.size();
-                    }
-
-                    @Override
-                    public int getNewListSize() {
-                        return after.size();
-                    }
-
-                    @Override
-                    public boolean areItemsTheSame(int oldPos, int newPos) {
-                        Movie.Video x = before.get(oldPos);
-                        Movie.Video y = after.get(newPos);
-                        String kx = (x == null || x.sourceKey == null ? "" : x.sourceKey) + "|"
-                                + (x == null || x.id == null ? "" : x.id);
-                        String ky = (y == null || y.sourceKey == null ? "" : y.sourceKey) + "|"
-                                + (y == null || y.id == null ? "" : y.id);
-                        return kx.equals(ky);
-                    }
-
-                    @Override
-                    public boolean areContentsTheSame(int oldPos, int newPos) {
-                        return true;
-                    }
-                }, true);
-                diff.dispatchUpdatesTo(searchAdapter);
-            }
-        } catch (Throwable t) {
-            Log.w("VoiceBridge", "SearchActivity sortBySuccessRate fail", t);
         }
     }
 
@@ -902,7 +873,10 @@ public class SearchActivity extends BaseActivity {
             if (sourceViewModel != null) {
                 sourceViewModel.shutdownNow();
                 sourceViewModel.destroyExecutor();
-                JsLoader.stopAll();
+                // Only stop the shared JS HTTP calls when this page is the active
+                // search page; otherwise a background destroy would kill the
+                // search running on top of us.
+                if (SourceProbeManager.get().isOwner(this)) JsLoader.stopAll();
             }
         } catch (Throwable th) {
             th.printStackTrace();

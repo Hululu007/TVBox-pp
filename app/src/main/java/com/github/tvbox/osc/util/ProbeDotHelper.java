@@ -61,29 +61,28 @@ public final class ProbeDotHelper {
     }
 
     /**
-     * Bind the dot and start probing. Items with direct media URLs are probed
-     * immediately; items that need a detail lookup first are only probed after
-     * the card has stayed attached for a short moment, so fast scrolling does
-     * not flood spiders / network with requests for cards that fly by.
+     * Bind the dot and schedule probing once the card has stayed attached for a
+     * short moment, so fast scrolling does not flood spiders / network with
+     * requests for cards that fly by. Both direct-URL and detail-based probes
+     * go through the same settle delay.
      */
     public static void bindAndProbe(final View dot, final Movie.Video item) {
         bind(dot, item);
         if (dot == null || item == null) return;
         try {
-            if (item.probeState != SourceProbeManager.STATE_UNKNOWN
-                    || !SourceProbeManager.pickProbeUrls(item).isEmpty()) {
-                SourceProbeManager.get().probe(item);
-                return;
-            }
-            Runnable prev = (Runnable) dot.getTag(R.id.vProbeDot);
-            if (prev != null) dot.removeCallbacks(prev);
+            // A recycled view may still carry a pending task for its previous item.
+            Object prev = dot.getTag(R.id.vProbeDot);
+            if (prev instanceof Runnable) dot.removeCallbacks((Runnable) prev);
+            dot.setTag(R.id.vProbeDot, null);
+            if (item.probeState != SourceProbeManager.STATE_UNKNOWN) return;
             final Runnable[] task = new Runnable[1];
             task[0] = new Runnable() {
                 @Override
                 public void run() {
                     try {
                         if (dot.getTag(R.id.vProbeDot) == task[0] && dot.isAttachedToWindow()
-                                && item.probeState == SourceProbeManager.STATE_UNKNOWN) {
+                                && item.probeState == SourceProbeManager.STATE_UNKNOWN
+                                && !SourceProbeManager.get().isPaused()) {
                             SourceProbeManager.get().probe(item);
                         }
                     } catch (Throwable ignored) {
@@ -135,24 +134,34 @@ public final class ProbeDotHelper {
             @Override
             public void run() {
                 try {
-                    if (rv.getVisibility() != View.VISIBLE) return;
+                    if (rv.getVisibility() != View.VISIBLE || rv.getHeight() <= 0) return;
+                    if (SourceProbeManager.get().isPaused()) return;
+                    View focused = rv.getFocusedChild();
+                    if (focused != null) probeChild(rv, data, focused);
                     int childCount = rv.getChildCount();
                     for (int i = 0; i < childCount; i++) {
                         View child = rv.getChildAt(i);
-                        if (child == null) continue;
-                        RecyclerView.ViewHolder vh = rv.getChildViewHolder(child);
-                        if (vh == null) continue;
-                        int pos = vh.getAdapterPosition();
-                        if (pos < 0 || pos >= data.size()) continue;
-                        Movie.Video item = data.get(pos);
-                        if (item == null) continue;
-                        if (item.probeState == SourceProbeManager.STATE_UNKNOWN) {
-                            SourceProbeManager.get().probe(item);
-                        }
+                        if (child == null || child == focused) continue;
+                        probeChild(rv, data, child);
                     }
                 } catch (Throwable ignored) {
                 }
             }
         });
+    }
+
+    private static void probeChild(RecyclerView rv, List<Movie.Video> data, View child) {
+        try {
+            if (child.getBottom() <= 0 || child.getTop() >= rv.getHeight()) return;
+            RecyclerView.ViewHolder vh = rv.getChildViewHolder(child);
+            if (vh == null) return;
+            int pos = vh.getAdapterPosition();
+            if (pos < 0 || pos >= data.size()) return;
+            Movie.Video item = data.get(pos);
+            if (item != null && item.probeState == SourceProbeManager.STATE_UNKNOWN) {
+                SourceProbeManager.get().probe(item);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 }
